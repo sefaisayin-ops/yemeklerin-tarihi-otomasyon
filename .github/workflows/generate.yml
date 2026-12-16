@@ -1,0 +1,39 @@
+
+name: Yemeklerin Tarihi Video
+
+on:
+  workflow_dispatch:
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: FFmpeg kur
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Gerekli paketleri yükle
+        run: |
+          pip install -r requirements.txt
+
+      - name: Videoyu oluştur
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python main.py
+
+      - name: Videoyu kaydet
+        uses: actions/upload-artifact@v4
+        with:
+          name: yemeklerin-tarihi-video
+          path: video.mp4
+          retention-days: 7
