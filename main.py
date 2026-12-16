@@ -338,7 +338,7 @@ def create_video(image_paths, duration):
             f"scale=1080:1920:force_original_aspect_ratio=increase,"
             f"crop=1080:1920,"
             f"zoompan=z='min(zoom+0.0005,1.08)':"
-            f"d={frames}:s=1080x1920:fps=30,"
+            f"d=1:s=1080x1920:fps=30,"
             f"setsar=1[v{index}]"
         )
 
