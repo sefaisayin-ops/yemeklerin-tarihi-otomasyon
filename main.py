@@ -16,10 +16,6 @@ API_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 MODEL_CANDIDATES = [
     "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3-flash"
- 
-    
 ]
 
 VOICE = "tr-TR-AhmetNeural"
