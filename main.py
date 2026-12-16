@@ -8,7 +8,7 @@ import subprocess
 from PIL import Image, ImageDraw, ImageFont
 
 API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL = "gemini-2.5-flash"
+MODEL = MODEL = "gemini-3.5-flash-lite"
 
 def generate_content():
     prompt = """
