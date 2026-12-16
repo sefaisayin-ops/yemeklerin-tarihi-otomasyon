@@ -1,2 +1,0 @@
-# yemeklerin-tarihi-otomasyon
-video
