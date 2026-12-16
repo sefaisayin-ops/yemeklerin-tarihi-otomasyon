@@ -1,5 +1,5 @@
 
-name: Yemeklerin Tarihi Video
+name: Yemeklerin Tarihi Video Üretimi
 
 on:
   workflow_dispatch:
@@ -12,28 +12,35 @@ jobs:
       - name: Depoyu indir
         uses: actions/checkout@v4
 
-      - name: Python kur
+      - name: Python kurulumu
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
-      - name: FFmpeg kur
+      - name: Gerekli sistem paketleri
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-      - name: Gerekli paketleri yükle
+      - name: Python paketlerini yükle
         run: |
           pip install -r requirements.txt
 
-      - name: Videoyu oluştur
+      - name: Videoyu oluştur ve YouTube'a yükle
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python main.py
 
-      - name: Videoyu kaydet
+      - name: Video ve açıklama dosyalarını sakla
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: yemeklerin-tarihi-video
-          path: video.mp4
-          retention-days: 7
+          path: |
+            video.mp4
+            description.txt
+            captions.srt
+          if-no-files-found: ignore
