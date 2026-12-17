@@ -236,7 +236,7 @@ def verify_sources(sources):
             content_type = r.headers.get("content-type", "").lower()
             r.close()
             if ok and ("text/html" in content_type or "application/xhtml" in content_type or not content_type):
-                verified.append({"title": title or parsed.netloc, "url": r.url})
+                verified.append({"title": title or parsed.netloc, "url": final_url})
         except requests.RequestException:
             continue
     if len(verified) < 2:
