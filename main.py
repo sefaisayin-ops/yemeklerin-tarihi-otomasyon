@@ -167,8 +167,27 @@ Kurallar:
 - Toplam seslendirme yaklaşık 75-115 Türkçe kelime olsun; normal konuşma hızında 30-60 saniye hedefle.
 - İlk sahne merak uyandırsın; son sahne kısa ve akılda kalıcı bitsin.
 - Her sahne tek bir görsel fikri anlatsın.
+
+KAYNAK SEÇİMİ KURALLARI:
+
+- Öncelikle bot erişimini genellikle engellemeyen,
+  herkese açık ve doğrudan açılabilen web sayfalarını seç.
+- Üniversiteler, müzeler, devlet kurumları,
+  açık akademik arşivler ve açık erişimli yayınları tercih et.
+- Britannica gibi otomatik erişimi kısıtlayabilen
+  siteleri mümkünse tercih etme.
+- Giriş, üyelik veya ücretli abonelik gerektiren
+  kaynakları kullanma.
+- Kaynak URL'si doğrudan ilgili makaleye gitmeli.
+- Ana sayfa, arama sonucu veya uydurma URL verme.
+- Kaynakların tarihsel iddiaları gerçekten desteklediğinden emin ol.
+- Her kaynak için gerçek başlık ve tam URL ver.
+- Emin olmadığın kaynağı ekleme.
+- En az 4 farklı güvenilir tarih/akademik/müze kaynağı ver.
+- Her kaynak için doğrudan makale URL'si kullan.
+- Bot erişimine açık, herkese açık sayfaları tercih et.
+- Üyelik veya ücret gerektiren kaynakları tercih etme.
 - Görsel arama terimleri İngilizce olsun; tarihî eser, yemek, eski fotoğraf veya üretim süreci gibi somut şeyleri tarif etsin.
-- En az 2 güvenilir tarih/akademik/müze/ansiklopedi kaynağı ver. URL uydurma.
 - Kaynak URL'leri mümkünse kurumsal, müze, üniversite veya saygın ansiklopedi sayfaları olsun.
 - Kaynaklar görsel lisansı değildir; görsellerin lisansı ayrıca doğrulanacaktır.
 """
