@@ -24,7 +24,7 @@ OUT.mkdir(exist_ok=True)
 WORK.mkdir(exist_ok=True)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 VOICE = "tr-TR-AhmetNeural"
 WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "YemeklerinTarihiVideoBot/1.0 (educational video project)"
