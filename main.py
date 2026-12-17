@@ -53,29 +53,102 @@ def check_tools():
             raise RuntimeError(f"{tool} bulunamadı. GitHub Actions workflow dosyası bunu kurmalıdır.")
 
 
+
 def gemini_json(prompt):
     if not GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY bulunamadı. GitHub Secrets içine eklemelisin.")
+        raise RuntimeError(
+            "GEMINI_API_KEY bulunamadı. GitHub Secrets içine eklemelisin."
+        )
+
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     )
+
     payload = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": [
+            {"role": "user", "parts": [{"text": prompt}]}
+        ],
         "generationConfig": {
             "temperature": 0.75,
             "responseMimeType": "application/json"
         }
     }
-    response = SESSION.post(url, json=payload, timeout=120)
-    if response.status_code != 200:
-        raise RuntimeError(f"Gemini API hatası ({response.status_code}): {response.text[:1800]}")
-    data = response.json()
-    try:
-        raw = data["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(raw)
-    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Gemini geçerli JSON döndürmedi: {data}") from exc
+
+    max_attempts = 3
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            print(f"Gemini isteği: {attempt}/{max_attempts}")
+
+            response = SESSION.post(
+                url,
+                json=payload,
+                timeout=(20, 180)
+            )
+
+        except (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError
+        ) as exc:
+
+            if attempt == max_attempts:
+                raise RuntimeError(
+                    f"Gemini bağlantısı 3 denemede de başarısız: {exc}"
+                ) from exc
+
+            wait = 10 * attempt
+            print(f"Gemini bağlantı hatası. {wait} saniye beklenecek...")
+            time.sleep(wait)
+            continue
+
+        if response.status_code in (429, 500, 502, 503, 504):
+            error_text = response.text[:1000]
+            retry_after = response.headers.get("Retry-After")
+            response.close()
+
+            if attempt == max_attempts:
+                raise RuntimeError(
+                    f"Gemini geçici API hatası "
+                    f"({response.status_code}): {error_text}"
+                )
+
+            try:
+                wait = min(int(retry_after), 60) if retry_after else 10 * attempt
+            except ValueError:
+                wait = 10 * attempt
+
+            print(
+                f"Gemini API geçici hata verdi. "
+                f"{wait} saniye sonra tekrar denenecek..."
+            )
+            time.sleep(wait)
+            continue
+
+        if response.status_code != 200:
+            error_text = response.text[:1800]
+            status = response.status_code
+            response.close()
+            raise RuntimeError(
+                f"Gemini API hatası ({status}): {error_text}"
+            )
+
+        try:
+            data = response.json()
+        finally:
+            response.close()
+
+        try:
+            raw = data["candidates"][0]["content"]["parts"][0]["text"]
+            return json.loads(raw)
+
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"Gemini geçerli JSON döndürmedi: {data}"
+            ) from exc
+
+    raise RuntimeError("Gemini isteği tamamlanamadı.")
+
 
 
 def create_story():
