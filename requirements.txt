@@ -1,4 +1,2 @@
-google-generativeai
-edge-tts
-requests
-Pillow
+requests>=2.32.0,<3
+edge-tts>=7.0.0,<8
