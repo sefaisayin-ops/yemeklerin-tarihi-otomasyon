@@ -282,30 +282,96 @@ def choose_commons_image(query, index):
     )
 
 
+
 def verify_sources(sources):
     verified = []
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,*/*"
+    }
+
     for item in sources or []:
         title = str(item.get("title", "")).strip()
         url = str(item.get("url", "")).strip()
+
         parsed = urlparse(url)
+
         if parsed.scheme != "https" or not parsed.netloc:
+            print(f"KAYNAK REDDEDİLDİ: Geçersiz URL: {url}")
             continue
-        try:
-            # GET kullanımı bazı sitelerde HEAD engelini aşar; içerik indirilmez.
-            r = SESSION.get(url, timeout=25, stream=True, allow_redirects=True)
-            ok = 200 <= r.status_code < 400
-            content_type = r.headers.get("content-type", "").lower()
-            r.close()
-            if ok and ("text/html" in content_type or "application/xhtml" in content_type or not content_type):
-                verified.append({"title": title or parsed.netloc, "url": final_url})
-        except requests.RequestException:
-            continue
+
+        for attempt in range(2):
+            try:
+                print(f"Kaynak kontrolü: {title or url}")
+
+                r = SESSION.get(
+                    url,
+                    headers=headers,
+                    timeout=(15, 35),
+                    stream=True,
+                    allow_redirects=True
+                )
+
+                status = r.status_code
+                content_type = r.headers.get(
+                    "content-type", ""
+                ).lower()
+                final_url = r.url
+
+                r.close()
+
+                if not 200 <= status < 400:
+                    print(f"RED: HTTP {status} - {url}")
+
+                    if status in (429, 500, 502, 503, 504) and attempt == 0:
+                        time.sleep(5)
+                        continue
+
+                    break
+
+                if not (
+                    "text/html" in content_type
+                    or "application/xhtml" in content_type
+                ):
+                    print(
+                        f"RED: Web sayfası değil. "
+                        f"Content-Type: {content_type} - {url}"
+                    )
+                    break
+
+                verified.append({
+                    "title": title or parsed.netloc,
+                    "url": final_url
+                })
+
+                print(f"DOĞRULANDI: {title or final_url}")
+                break
+
+            except requests.RequestException as exc:
+                print(f"BAĞLANTI HATASI: {url} - {exc}")
+
+                if attempt == 0:
+                    time.sleep(5)
+                else:
+                    print(f"KAYNAK ATLANDI: {url}")
+
+    print(
+        f"\nKaynak kontrolü tamamlandı: "
+        f"{len(verified)} kaynak doğrulandı."
+    )
+
     if len(verified) < 2:
         raise RuntimeError(
-            "Gemini'nin verdiği kaynaklardan en az ikisi erişilebilir ve web sayfası olarak doğrulanamadı. "
-            "Yanlış kaynak göstermemek için video üretimi durduruldu."
+            f"Yalnızca {len(verified)} kaynak doğrulandı. "
+            "En az 2 erişilebilir web sayfası gerekiyor."
         )
+
     return verified
+
 
 
 async def make_voice(text, output_path):
