@@ -54,6 +54,7 @@ def check_tools():
 
 
 
+
 def gemini_json(prompt):
     if not GEMINI_API_KEY:
         raise RuntimeError(
@@ -75,11 +76,11 @@ def gemini_json(prompt):
         }
     }
 
-    max_attempts = 3
+    waits = [20, 45, 90]
 
-    for attempt in range(1, max_attempts + 1):
+    for attempt in range(4):
         try:
-            print(f"Gemini isteği: {attempt}/{max_attempts}")
+            print(f"Gemini isteği: {attempt + 1}/4")
 
             response = SESSION.post(
                 url,
@@ -87,67 +88,54 @@ def gemini_json(prompt):
                 timeout=(20, 180)
             )
 
+            if response.status_code == 200:
+                try:
+                    data = response.json()
+                finally:
+                    response.close()
+
+                raw = data["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(raw)
+
+            status = response.status_code
+            error_text = response.text[:1800]
+            response.close()
+
+            if status not in (429, 500, 502, 503, 504):
+                raise RuntimeError(
+                    f"Gemini API hatası ({status}): {error_text}"
+                )
+
+            if attempt == 3:
+                raise RuntimeError(
+                    f"Gemini 4 denemede de başarısız ({status}): "
+                    f"{error_text}"
+                )
+
+            wait = waits[attempt]
+            print(f"Gemini geçici hata ({status}). {wait} saniye beklenecek.")
+            time.sleep(wait)
+
         except (
             requests.exceptions.Timeout,
             requests.exceptions.ConnectionError
         ) as exc:
-
-            if attempt == max_attempts:
+            if attempt == 3:
                 raise RuntimeError(
-                    f"Gemini bağlantısı 3 denemede de başarısız: {exc}"
+                    f"Gemini bağlantısı 4 denemede başarısız: {exc}"
                 ) from exc
 
-            wait = 10 * attempt
-            print(f"Gemini bağlantı hatası. {wait} saniye beklenecek...")
+            wait = waits[attempt]
+            print(f"Bağlantı hatası. {wait} saniye sonra tekrar denenecek.")
             time.sleep(wait)
-            continue
-
-        if response.status_code in (429, 500, 502, 503, 504):
-            error_text = response.text[:1000]
-            retry_after = response.headers.get("Retry-After")
-            response.close()
-
-            if attempt == max_attempts:
-                raise RuntimeError(
-                    f"Gemini geçici API hatası "
-                    f"({response.status_code}): {error_text}"
-                )
-
-            try:
-                wait = min(int(retry_after), 60) if retry_after else 10 * attempt
-            except ValueError:
-                wait = 10 * attempt
-
-            print(
-                f"Gemini API geçici hata verdi. "
-                f"{wait} saniye sonra tekrar denenecek..."
-            )
-            time.sleep(wait)
-            continue
-
-        if response.status_code != 200:
-            error_text = response.text[:1800]
-            status = response.status_code
-            response.close()
-            raise RuntimeError(
-                f"Gemini API hatası ({status}): {error_text}"
-            )
-
-        try:
-            data = response.json()
-        finally:
-            response.close()
-
-        try:
-            raw = data["candidates"][0]["content"]["parts"][0]["text"]
-            return json.loads(raw)
 
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
             raise RuntimeError(
-                f"Gemini geçerli JSON döndürmedi: {data}"
+                f"Gemini geçerli JSON döndürmedi: {exc}"
             ) from exc
 
     raise RuntimeError("Gemini isteği tamamlanamadı.")
+
 
 
 
