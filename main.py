@@ -401,111 +401,434 @@ def clean_html(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
+
+def search_variants(query):
+    """Aynı konuyu farklı arama ifadeleriyle araştırır."""
+    query = str(query or "").strip()
+
+    variants = [
+        query,
+        f"{query} historical",
+        f"{query} history",
+        f"{query} food",
+        f"{query} traditional",
+    ]
+
+    result = []
+    seen = set()
+
+    for item in variants:
+        item = item.strip()
+        key = item.lower()
+
+        if item and key not in seen:
+            seen.add(key)
+            result.append(item)
+
+    return result
+
+
+def _metadata_text(metadata, key):
+    value = metadata.get(key, {})
+
+    if isinstance(value, dict):
+        value = value.get("value", "")
+
+    return clean_html(str(value or "")).strip()
+
+
+def _license_details(metadata):
+    """
+    Mevcut license_kind() fonksiyonunun sonucunu farklı
+    dönüş tiplerine karşı güvenli biçimde işler.
+    """
+    result = license_kind(metadata)
+
+    if not result:
+        return None, None
+
+    if isinstance(result, tuple):
+        license_name = result[0] if len(result) > 0 else None
+        artist = result[1] if len(result) > 1 else None
+
+    elif isinstance(result, dict):
+        license_name = result.get("license")
+        artist = result.get("artist")
+
+    elif isinstance(result, str):
+        license_name = result
+        artist = None
+
+    else:
+        license_name = _metadata_text(
+            metadata, "LicenseShortName"
+        )
+        artist = _metadata_text(metadata, "Artist")
+
+    if not artist:
+        artist = _metadata_text(metadata, "Artist")
+
+    if not license_name:
+        license_name = _metadata_text(
+            metadata, "LicenseShortName"
+        )
+
+    return license_name, artist
+
+
 def choose_commons_image(query, index):
-    pages = commons_search(query)
-    for page in pages:
-        info = (page.get("imageinfo") or [{}])[0]
-        meta = info.get("extmetadata", {})
-        license_name = license_kind(meta)
-        image_url = info.get("thumburl") or info.get("url")
-        if not license_name or not image_url:
-            continue
-        # Sadece Commons'ın sağladığı dosya URL'sini indir.
+    """Lisanslı görseli farklı sorgularla arar ve indirir."""
+    candidates = []
+    seen = set()
+
+    for search_query in search_variants(query):
         try:
-            r = SESSION.get(image_url, timeout=60)
-            r.raise_for_status()
-            if not r.headers.get("content-type", "").lower().startswith("image/"):
-                continue
-            suffix = Path(urlparse(image_url).path).suffix.lower()
-            if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
-                suffix = ".jpg"
-            path = WORK / f"scene_{index:02d}{suffix}"
-            path.write_bytes(r.content)
-            if path.stat().st_size < 10_000:
-                path.unlink(missing_ok=True)
-                continue
+            print(f"Görsel aranıyor: {search_query}")
 
-            title = page.get("title", "Bilinmeyen dosya").replace("File:", "")
-            artist = clean_html(meta.get("Artist", {}).get("value", "Belirtilmemiş"))
-            credit = clean_html(meta.get("Credit", {}).get("value", ""))
-            attribution = clean_html(meta.get("Attribution", {}).get("value", ""))
-            description = clean_html(meta.get("ImageDescription", {}).get("value", ""))
-            file_page = "https://commons.wikimedia.org/wiki/" + quote(page.get("title", "").replace(" ", "_"))
-            original_url = info.get("descriptionurl", file_page)
+            results = commons_search(
+                search_query,
+                limit=20
+            )
 
-            # CC BY için atıf bilgisi yoksa görseli kullanma.
-            if license_name.startswith("CC BY") and artist.lower() in ("", "belirtilmemiş", "unknown", "unknown author"):
-                path.unlink(missing_ok=True)
-                continue
+            for page in results or []:
+                title = page.get("title", "")
 
-            return path, {
-                "title": title,
-                "author": artist,
-                "credit": credit,
-                "attribution": attribution,
-                "description": description,
-                "license": license_name,
-                "file_page": file_page,
-                "source_url": original_url
-            }
-        except requests.RequestException:
+                if not title or title in seen:
+                    continue
+
+                seen.add(title)
+                candidates.append(page)
+
+        except Exception as exc:
+            print(f"Görsel arama hatası: {exc}")
             continue
+
+    if not candidates:
+        raise RuntimeError(
+            f"Wikimedia'da görsel bulunamadı: {query}"
+        )
+
+    random.shuffle(candidates)
+
+    for candidate in candidates:
+        try:
+            info_list = candidate.get("imageinfo", [])
+
+            if not info_list:
+                continue
+
+            info = info_list[0]
+            metadata = info.get("extmetadata", {})
+            image_url = info.get("url", "")
+
+            if not image_url.startswith("https://"):
+                continue
+
+            license_name, artist = _license_details(metadata)
+
+            if not license_name:
+                print("Lisans bilgisi bulunamadı, atlandı.")
+                continue
+
+            license_lower = str(license_name).lower()
+
+            # Yalnızca güvenli lisans türleri
+            if not any(
+                item in license_lower
+                for item in ("public domain", "cc0", "cc by")
+            ):
+                continue
+
+            # NC, ND ve SA lisansları kabul edilmez.
+            if any(
+                item in license_lower
+                for item in ("noncommercial", "non-commercial",
+                             "no derivatives", "sharealike",
+                             "share-alike", "cc by-sa",
+                             "cc by-nc", "cc by-nd")
+            ):
+                continue
+
+            if "cc by" in license_lower and not artist:
+                continue
+
+            response = SESSION.get(
+                image_url,
+                headers=HEADERS,
+                stream=True,
+                timeout=(20, 60)
+            )
+            response.raise_for_status()
+
+            content_type = response.headers.get(
+                "Content-Type", ""
+            ).lower()
+
+            if not content_type.startswith("image/"):
+                response.close()
+                continue
+
+            extension = os.path.splitext(
+                urlparse(image_url).path
+            )[1].lower()
+
+            allowed_extensions = {
+                ".jpg", ".jpeg", ".png", ".webp"
+            }
+
+            if extension not in allowed_extensions:
+                extension = {
+                    "image/jpeg": ".jpg",
+                    "image/png": ".png",
+                    "image/webp": ".webp",
+                }.get(content_type, "")
+
+            if not extension:
+                response.close()
+                continue
+
+            output_path = WORK / (
+                f"image_{index}_{len(candidates)}{extension}"
+            )
+
+            total = 0
+
+            with open(output_path, "wb") as file:
+                for chunk in response.iter_content(1024 * 64):
+                    if not chunk:
+                        continue
+
+                    total += len(chunk)
+
+                    if total > 25 * 1024 * 1024:
+                        raise RuntimeError(
+                            "Görsel 25 MB sınırını aştı."
+                        )
+
+                    file.write(chunk)
+
+            response.close()
+
+            if total < 10_000:
+                output_path.unlink(missing_ok=True)
+                continue
+
+            title = candidate.get("title", "Bilinmeyen görsel")
+            license_url = _metadata_text(
+                metadata, "LicenseUrl"
+            )
+
+            credit = (
+                f"{title} | "
+                f"Sanatçı: {artist or 'Belirtilmemiş'} | "
+                f"Lisans: {license_name} | "
+                f"Lisans bağlantısı: {license_url or 'Wikimedia Commons'}"
+            )
+
+            print(f"Lisanslı görsel bulundu: {title}")
+
+            return str(output_path), credit
+
+        except Exception as exc:
+            print(f"Görsel adayı atlandı: {exc}")
+            continue
+
     raise RuntimeError(
-        f"Wikimedia Commons üzerinde lisansı doğrulanmış uygun görsel bulunamadı: {query!r}. "
-        "Telif riski almamak için bu sahnede başka lisanslı görsel kullanılmadı."
+        f"Uygun lisanslı görsel bulunamadı: {query}"
     )
 
 
 
+
+
 def download_commons_video(query, index):
-    """Lisansı kabul edilen Commons video dosyası indir; bulunamazsa None döndür."""
-    for page in commons_search(query, limit=20):
-        info = (page.get("imageinfo") or [{}])[0]
-        mime = str(info.get("mime", "")).lower()
-        video_url = info.get("url", "")
-        ext = Path(urlparse(video_url).path).suffix.lower()
-        if not (mime.startswith("video/") or ext in (".webm", ".ogv", ".ogg", ".mp4", ".mov")):
-            continue
-        meta = info.get("extmetadata", {})
-        license_name = license_kind(meta)
-        if not license_name or not video_url:
-            continue
+    """Farklı sorgularla lisanslı Commons videosu arar."""
+    seen = set()
+
+    for search_query in search_variants(query):
         try:
-            with SESSION.get(video_url, timeout=(20, 90), stream=True) as response:
-                response.raise_for_status()
-                length = int(response.headers.get("content-length", "0") or 0)
-                if length and length > MAX_CLIP_BYTES:
+            print(f"Video aranıyor: {search_query}")
+
+            results = commons_search(
+                search_query,
+                limit=20
+            )
+
+            for candidate in results or []:
+                title = candidate.get("title", "")
+
+                if not title or title in seen:
                     continue
-                path = WORK / f"source_clip_{index:02d}{ext or '.webm'}"
-                written = 0
-                with path.open("wb") as f:
-                    for chunk in response.iter_content(1024 * 1024):
-                        if not chunk:
-                            continue
-                        written += len(chunk)
-                        if written > MAX_CLIP_BYTES:
-                            raise ValueError("Video dosyası 120 MB sınırını aştı")
-                        f.write(chunk)
-            if path.stat().st_size < 20_000:
-                path.unlink(missing_ok=True)
-                continue
-            title = page.get("title", "Bilinmeyen dosya").replace("File:", "")
-            artist = clean_html(meta.get("Artist", {}).get("value", "Belirtilmemiş"))
-            credit = clean_html(meta.get("Credit", {}).get("value", ""))
-            if license_name.startswith("CC BY") and artist.lower() in ("", "belirtilmemiş", "unknown", "unknown author"):
-                path.unlink(missing_ok=True)
-                continue
-            file_page = "https://commons.wikimedia.org/wiki/" + quote(page.get("title", "").replace(" ", "_"))
-            return path, {
-                "title": title, "author": artist, "credit": credit,
-                "attribution": clean_html(meta.get("Attribution", {}).get("value", "")),
-                "description": clean_html(meta.get("ImageDescription", {}).get("value", "")),
-                "license": license_name, "file_page": file_page,
-                "source_url": info.get("descriptionurl", file_page), "media_type": "video"
-            }
-        except (requests.RequestException, OSError, ValueError):
+
+                seen.add(title)
+
+                try:
+                    info_list = candidate.get("imageinfo", [])
+
+                    if not info_list:
+                        continue
+
+                    info = info_list[0]
+                    metadata = info.get("extmetadata", {})
+                    video_url = info.get("url", "")
+
+                    if not video_url.startswith("https://"):
+                        continue
+
+                    mime = info.get("mime", "").lower()
+
+                    if not mime.startswith("video/"):
+                        continue
+
+                    license_name, artist = _license_details(
+                        metadata
+                    )
+
+                    if not license_name:
+                        continue
+
+                    license_lower = str(
+                        license_name
+                    ).lower()
+
+                    if not any(
+                        item in license_lower
+                        for item in (
+                            "public domain", "cc0", "cc by"
+                        )
+                    ):
+                        continue
+
+                    if any(
+                        item in license_lower
+                        for item in (
+                            "noncommercial",
+                            "non-commercial",
+                            "no derivatives",
+                            "sharealike",
+                            "share-alike",
+                            "cc by-sa",
+                            "cc by-nc",
+                            "cc by-nd",
+                        )
+                    ):
+                        continue
+
+                    if "cc by" in license_lower and not artist:
+                        continue
+
+                    response = SESSION.get(
+                        video_url,
+                        headers=HEADERS,
+                        stream=True,
+                        timeout=(25, 120)
+                    )
+                    response.raise_for_status()
+
+                    content_type = response.headers.get(
+                        "Content-Type", ""
+                    ).lower()
+
+                    if not content_type.startswith("video/"):
+                        response.close()
+                        continue
+
+                    content_length = int(
+                        response.headers.get(
+                            "Content-Length", "0"
+                        ) or 0
+                    )
+
+                    max_bytes = MAX_CLIP_MB * 1024 * 1024
+
+                    if content_length and content_length > max_bytes:
+                        response.close()
+                        continue
+
+                    extension = os.path.splitext(
+                        urlparse(video_url).path
+                    )[1].lower()
+
+                    if extension not in (
+                        ".mp4", ".webm", ".ogv", ".ogg"
+                    ):
+                        extension = (
+                            ".webm" if "webm" in mime else ".mp4"
+                        )
+
+                    output_path = WORK / (
+                        f"video_{index}_{len(seen)}{extension}"
+                    )
+
+                    total = 0
+
+                    with open(output_path, "wb") as file:
+                        for chunk in response.iter_content(
+                            1024 * 128
+                        ):
+                            if not chunk:
+                                continue
+
+                            total += len(chunk)
+
+                            if total > max_bytes:
+                                raise RuntimeError(
+                                    "Video boyut sınırını aştı."
+                                )
+
+                            file.write(chunk)
+
+                    response.close()
+
+                    if total < 50_000:
+                        output_path.unlink(missing_ok=True)
+                        continue
+
+                    # Dosyanın gerçekten video olduğunu FFprobe ile kontrol et.
+                    probe = subprocess.run(
+                        [
+                            "ffprobe",
+                            "-v", "error",
+                            "-show_entries",
+                            "format=duration",
+                            "-of", "default=noprint_wrappers=1:nokey=1",
+                            str(output_path),
+                        ],
+                        capture_output=True,
+                        text=True
+                    )
+
+                    if probe.returncode != 0:
+                        output_path.unlink(missing_ok=True)
+                        continue
+
+                    duration = float(
+                        probe.stdout.strip() or 0
+                    )
+
+                    if duration <= 0:
+                        output_path.unlink(missing_ok=True)
+                        continue
+
+                    print(f"Lisanslı video bulundu: {title}")
+
+                    return str(output_path)
+
+                except Exception as exc:
+                    print(f"Video adayı atlandı: {exc}")
+                    continue
+
+        except Exception as exc:
+            print(f"Video arama başarısız: {exc}")
             continue
+
+    print(
+        f"Video bulunamadı: {query}. "
+        "Bu sahnede lisanslı görsel kullanılacak."
+    )
+
     return None
+
 
 
 def make_scene_from_clip(clip_path, output_path, duration):
@@ -522,35 +845,241 @@ def make_scene_from_clip(clip_path, output_path, duration):
         "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(output_path)
     ])
 
+
 def verify_sources(sources):
+    """Kaynakları yeniden dener; en az iki erişilebilir kaynak ister."""
     verified = []
+    seen = set()
+
+    retry_delays = [2, 5, 10]
+
     for item in sources or []:
+        if isinstance(item, str):
+            item = {
+                "title": item,
+                "url": item
+            }
+
         title = str(item.get("title", "")).strip()
         url = str(item.get("url", "")).strip()
+
+        if not url or url in seen:
+            continue
+
+        seen.add(url)
+
         parsed = urlparse(url)
+
         if parsed.scheme != "https" or not parsed.netloc:
+            print(f"Geçersiz kaynak adresi: {url}")
             continue
-        try:
-            # GET kullanımı bazı sitelerde HEAD engelini aşar; içerik indirilmez.
-            r = SESSION.get(url, timeout=25, stream=True, allow_redirects=True)
-            ok = 200 <= r.status_code < 400
-            content_type = r.headers.get("content-type", "").lower()
-            r.close()
-            if ok and ("text/html" in content_type or "application/xhtml" in content_type or not content_type):
-                verified.append({"title": title or parsed.netloc, "url": r.url})
-        except requests.RequestException:
-            continue
-    if len(verified) < 2:
+
+        for attempt, delay in enumerate(
+            retry_delays,
+            start=1
+        ):
+            try:
+                print(
+                    f"Kaynak kontrolü "
+                    f"({attempt}/{len(retry_delays)}): {url}"
+                )
+
+                response = SESSION.get(
+                    url,
+                    headers={
+                        **HEADERS,
+                        "Accept": (
+                            "text/html,application/xhtml+xml,"
+                            "application/pdf;q=0.9,*/*;q=0.8"
+                        )
+                    },
+                    timeout=(15, 30),
+                    allow_redirects=True,
+                    stream=True
+                )
+
+                status = response.status_code
+                content_type = response.headers.get(
+                    "Content-Type", ""
+                ).lower()
+
+                final_url = response.url
+                final_parsed = urlparse(final_url)
+
+                valid_status = 200 <= status < 400
+                valid_scheme = (
+                    final_parsed.scheme == "https"
+                    and bool(final_parsed.netloc)
+                )
+
+                valid_type = (
+                    "text/html" in content_type
+                    or "application/xhtml+xml" in content_type
+                    or "application/pdf" in content_type
+                    or not content_type
+                )
+
+                if (
+                    valid_status
+                    and valid_scheme
+                    and valid_type
+                ):
+                    verified.append({
+                        **item,
+                        "title": title or final_url,
+                        "url": final_url
+                    })
+
+                    response.close()
+                    print("Kaynak erişilebilir.")
+                    break
+
+                print(
+                    f"Kaynak uygun değil: "
+                    f"HTTP {status}, {content_type}"
+                )
+
+                response.close()
+                break
+
+            except requests.exceptions.RequestException as exc:
+                print(f"Kaynak bağlantı hatası: {exc}")
+
+                if attempt < len(retry_delays):
+                    time.sleep(delay)
+
+            except Exception as exc:
+                print(f"Kaynak kontrol hatası: {exc}")
+                break
+
+    # Aynı URL'leri tekrar sayma.
+    unique = []
+    unique_urls = set()
+
+    for item in verified:
+        url = item.get("url")
+
+        if url and url not in unique_urls:
+            unique_urls.add(url)
+            unique.append(item)
+
+    if len(unique) < 2:
         raise RuntimeError(
-            "Gemini'nin verdiği kaynaklardan en az ikisi erişilebilir ve web sayfası olarak doğrulanamadı. "
-            "Yanlış kaynak göstermemek için video üretimi durduruldu."
+            "En az iki doğrulanabilir kaynak gerekli. "
+            f"Bulunan kaynak sayısı: {len(unique)}. "
+            "Hikâyedeki kaynak URL'lerini kontrol et."
         )
-    return verified
+
+    print(f"Doğrulanan kaynak sayısı: {len(unique)}")
+
+    return unique
 
 
-async def make_voice(text, output_path):
-    communicate = edge_tts.Communicate(text=text, voice=VOICE, rate="+3%", volume="+0%")
-    await communicate.save(str(output_path))
+
+
+def make_voice(text, output_path):
+    """Önce Edge TTS, sonra yerel espeak motorunu dener."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    text = str(text or "").strip()
+
+    if not text:
+        raise RuntimeError("Ses metni boş.")
+
+    # 1. Öncelik: Edge TTS
+    for attempt in range(1, 4):
+        try:
+            print(
+                f"Edge TTS deneniyor "
+                f"({attempt}/3)..."
+            )
+
+            async def generate():
+                communicate = edge_tts.Communicate(
+                    text,
+                    VOICE
+                )
+                await communicate.save(str(output_path))
+
+            asyncio.run(generate())
+
+            if (
+                output_path.exists()
+                and output_path.stat().st_size > 1000
+            ):
+                print("Edge TTS başarılı.")
+                return str(output_path)
+
+            output_path.unlink(missing_ok=True)
+
+        except Exception as exc:
+            print(f"Edge TTS hatası: {exc}")
+
+            output_path.unlink(missing_ok=True)
+
+            if attempt < 3:
+                time.sleep(attempt * 3)
+
+    # 2. Alternatif: Yerel espeak / espeak-ng
+    engine = (
+        shutil.which("espeak-ng")
+        or shutil.which("espeak")
+    )
+
+    if engine:
+        print("Yerel ses motoruna geçiliyor...")
+
+        temporary_wav = WORK / (
+            output_path.stem + "_fallback.wav"
+        )
+
+        try:
+            result = subprocess.run(
+                [
+                    engine,
+                    "-v", "tr",
+                    "-s", "155",
+                    "-w", str(temporary_wav),
+                    text
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120
+            )
+
+            if (
+                result.returncode == 0
+                and temporary_wav.exists()
+                and temporary_wav.stat().st_size > 1000
+            ):
+                run([
+                    "ffmpeg",
+                    "-y",
+                    "-i", str(temporary_wav),
+                    str(output_path)
+                ])
+
+                temporary_wav.unlink(missing_ok=True)
+
+                if output_path.exists():
+                    print("Yerel ses üretimi başarılı.")
+                    return str(output_path)
+
+        except Exception as exc:
+            print(f"Yerel ses motoru başarısız: {exc}")
+
+        finally:
+            temporary_wav.unlink(missing_ok=True)
+
+    raise RuntimeError(
+        "Edge TTS ve yerel ses motoru başarısız oldu. "
+        "Ses dosyası üretilemedi."
+    )
+
 
 
 def media_duration(path):
