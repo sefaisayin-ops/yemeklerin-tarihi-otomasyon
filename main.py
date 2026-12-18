@@ -5,6 +5,7 @@
 import asyncio
 import json
 import math
+import hashlib
 import os
 import random
 import re
