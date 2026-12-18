@@ -226,7 +226,7 @@ def license_kind(metadata):
     return None
 
 
-def commons_search(query, limit=12):
+def commons_search(query, limit=40):
     params = {
         "action": "query",
         "format": "json",
