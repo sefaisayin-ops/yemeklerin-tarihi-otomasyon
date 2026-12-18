@@ -183,7 +183,7 @@ KAYNAK SEÇİMİ KURALLARI:
 - Kaynakların tarihsel iddiaları gerçekten desteklediğinden emin ol.
 - Her kaynak için gerçek başlık ve tam URL ver.
 - Emin olmadığın kaynağı ekleme.
-- En az 8 farklı güvenilir tarih/akademik/müze kaynağı ver.
+- En az 30 farklı güvenilir tarih/akademik/müze kaynağı ver.
 - Her kaynak için doğrudan makale URL'si kullan.
 - Bot erişimine açık, herkese açık sayfaları tercih et.
 - Üyelik veya ücret gerektiren kaynakları tercih etme.
