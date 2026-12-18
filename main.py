@@ -1208,6 +1208,30 @@ def main():
         scene_texts.append(scene["narration"])
         durations.append(duration)
         video_path = WORK / f"scene_{i:02d}.mp4"
+        clip = download_commons_video(
+    scene.get("video_query", ""),
+    index
+)
+
+if clip:
+    make_scene_from_clip(
+        clip,
+        scene_video,
+        duration
+    )
+else:
+    image_path, credit = choose_commons_image(
+        scene.get("image_query", ""),
+        index
+    )
+
+    credits.append(credit)
+
+    make_scene_video(
+        image_path,
+        scene_video,
+        duration
+    )
         clip_result = download_commons_video(scene.get("video_query") or scene["image_query"], i)
         if clip_result:
             clip_path, credit = clip_result
@@ -1215,6 +1239,7 @@ def main():
             clip_path.unlink(missing_ok=True)
             credits.append(credit)
             media_label = "hareketli klip"
+            
         else:
             image_path, credit = choose_commons_image(scene["image_query"], i)
             credit["media_type"] = "image"
