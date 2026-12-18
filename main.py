@@ -426,59 +426,6 @@ def choose_commons_image(query, index):
 
 
 
-def choose_commons_image(query, index):
-    pages = commons_search(query)
-    for page in pages:
-        info = (page.get("imageinfo") or [{}])[0]
-        meta = info.get("extmetadata", {})
-        license_name = license_kind(meta)
-        image_url = info.get("thumburl") or info.get("url")
-        if not license_name or not image_url:
-            continue
-        # Sadece Commons'ın sağladığı dosya URL'sini indir.
-        try:
-            r = SESSION.get(image_url, timeout=60)
-            r.raise_for_status()
-            if not r.headers.get("content-type", "").lower().startswith("image/"):
-                continue
-            suffix = Path(urlparse(image_url).path).suffix.lower()
-            if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
-                suffix = ".jpg"
-            path = WORK / f"scene_{index:02d}{suffix}"
-            path.write_bytes(r.content)
-            if path.stat().st_size < 10_000:
-                path.unlink(missing_ok=True)
-                continue
-
-            title = page.get("title", "Bilinmeyen dosya").replace("File:", "")
-            artist = clean_html(meta.get("Artist", {}).get("value", "Belirtilmemiş"))
-            credit = clean_html(meta.get("Credit", {}).get("value", ""))
-            attribution = clean_html(meta.get("Attribution", {}).get("value", ""))
-            description = clean_html(meta.get("ImageDescription", {}).get("value", ""))
-            file_page = "https://commons.wikimedia.org/wiki/" + quote(page.get("title", "").replace(" ", "_"))
-            original_url = info.get("descriptionurl", file_page)
-
-            # CC BY için atıf bilgisi yoksa görseli kullanma.
-            if license_name.startswith("CC BY") and artist.lower() in ("", "belirtilmemiş", "unknown", "unknown author"):
-                path.unlink(missing_ok=True)
-                continue
-
-            return path, {
-                "title": title,
-                "author": artist,
-                "credit": credit,
-                "attribution": attribution,
-                "description": description,
-                "license": license_name,
-                "file_page": file_page,
-                "source_url": original_url
-            }
-        except requests.RequestException:
-            continue
-    raise RuntimeError(
-        f"Wikimedia Commons üzerinde lisansı doğrulanmış uygun görsel bulunamadı: {query!r}. "
-        "Telif riski almamak için bu sahnede başka lisanslı görsel kullanılmadı."
-    )
 
 
 
