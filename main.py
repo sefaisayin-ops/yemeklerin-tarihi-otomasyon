@@ -190,6 +190,8 @@ KAYNAK SEÇİMİ KURALLARI:
 - Görsel arama terimleri İngilizce olsun; tarihî eser, yemek, eski fotoğraf veya üretim süreci gibi somut şeyleri tarif etsin.
 - Kaynak URL'leri mümkünse kurumsal, müze, üniversite veya saygın ansiklopedi sayfaları olsun.
 - Kaynaklar görsel lisansı değildir; görsellerin lisansı ayrıca doğrulanacaktır.
+- ShareAlike, NonCommercial, NoDerivatives lisanslarını kabul etme.
+- Yalnızca CC BY lisansı; sürüm belirtilmiş olmalı.
 - Yalnızca Public Domain, CC0 ve CC BY (SA olmayan) lisansları kabul et.
 """
     story = gemini_json(prompt)
