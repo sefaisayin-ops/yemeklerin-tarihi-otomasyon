@@ -183,13 +183,14 @@ KAYNAK SEÇİMİ KURALLARI:
 - Kaynakların tarihsel iddiaları gerçekten desteklediğinden emin ol.
 - Her kaynak için gerçek başlık ve tam URL ver.
 - Emin olmadığın kaynağı ekleme.
-- En az 4 farklı güvenilir tarih/akademik/müze kaynağı ver.
+- En az 8 farklı güvenilir tarih/akademik/müze kaynağı ver.
 - Her kaynak için doğrudan makale URL'si kullan.
 - Bot erişimine açık, herkese açık sayfaları tercih et.
 - Üyelik veya ücret gerektiren kaynakları tercih etme.
 - Görsel arama terimleri İngilizce olsun; tarihî eser, yemek, eski fotoğraf veya üretim süreci gibi somut şeyleri tarif etsin.
 - Kaynak URL'leri mümkünse kurumsal, müze, üniversite veya saygın ansiklopedi sayfaları olsun.
 - Kaynaklar görsel lisansı değildir; görsellerin lisansı ayrıca doğrulanacaktır.
+- Yalnızca Public Domain, CC0 ve CC BY (SA olmayan) lisansları kabul et.
 """
     story = gemini_json(prompt)
     if not isinstance(story.get("scenes"), list) or not 5 <= len(story["scenes"]) <= 9:
