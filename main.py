@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -55,99 +56,254 @@ def check_tools():
 
 
 
-def gemini_json(prompt):
+
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_RETRY_DELAYS = [3, 10, 25]
+
+def list_available_models():
+    """API anahtarının erişebildiği üretim modellerini listeler."""
     if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY bulunamadı.")
+
+    url = f"{GEMINI_API_BASE}/models"
+    try:
+        response = SESSION.get(
+            url,
+            params={"key": GEMINI_API_KEY},
+            timeout=25
+        )
+        response.raise_for_status()
+        data = response.json()
+
+        models = []
+        for item in data.get("models", []):
+            name = item.get("name", "")
+            methods = item.get("supportedGenerationMethods", [])
+
+            if (
+                name.startswith("models/")
+                and "generateContent" in methods
+                and not any(x in name.lower() for x in (
+                    "embedding", "aqa", "tts"
+                ))
+            ):
+                models.append(name.replace("models/", "", 1))
+
+        return models
+
+    except Exception as exc:
+        print(f"Model listesi alınamadı: {exc}")
+        return []
+
+
+def get_model_candidates():
+    """Önce tercih edilen modeli, sonra erişilebilir alternatifleri dener."""
+    available = list_available_models()
+
+    preferred = os.getenv(
+        "GEMINI_MODEL",
+        "gemini-3.8-flash"
+    ).strip()
+
+    extra = os.getenv("GEMINI_FALLBACK_MODELS", "")
+    configured = [
+        item.strip()
+        for item in extra.split(",")
+        if item.strip()
+    ]
+
+    candidates = []
+
+    # Önce kullanıcının seçtiği model
+    if preferred:
+        candidates.append(preferred)
+
+    # Ardından kullanıcının belirlediği alternatifler
+    candidates.extend(configured)
+
+    # Son olarak API'nin erişilebilir gösterdiği modeller
+    candidates.extend(available)
+
+    # Tekrarlanan modelleri kaldır
+    result = []
+    seen = set()
+
+    for model in candidates:
+        if model not in seen:
+            seen.add(model)
+            result.append(model)
+
+    return result
+
+
+def extract_json(text):
+    """Modelin JSON dışındaki açıklamalarını temizlemeye çalışır."""
+    text = str(text).strip()
+
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    start = text.find("{")
+    end = text.rfind("}")
+
+    if start != -1 and end > start:
+        return json.loads(text[start:end + 1])
+
+    raise ValueError("Gemini geçerli JSON üretmedi.")
+
+
+def gemini_json(prompt):
+    """Modelleri sırayla dener; geçici hatalarda artan bekleme uygular."""
+    models = get_model_candidates()
+
+    if not models:
         raise RuntimeError(
-            "GEMINI_API_KEY bulunamadı. GitHub Secrets içine eklemelisin."
+            "Kullanılabilir Gemini modeli bulunamadı."
         )
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
-    )
+    print(f"Bulunan model adayı: {len(models)}")
 
-    payload = {
-        "contents": [
-            {"role": "user", "parts": [{"text": prompt}]}
-        ],
-        "generationConfig": {
-            "temperature": 0.75,
-            "responseMimeType": "application/json"
+    errors = []
+
+    for model_index, model in enumerate(models):
+        print(
+            f"\nGemini modeli deneniyor "
+            f"({model_index + 1}/{len(models)}): {model}"
+        )
+
+        url = (
+            f"{GEMINI_API_BASE}/models/"
+            f"{model}:generateContent"
+        )
+
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt}
+                    ]
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.7,
+                "responseMimeType": "application/json"
+            }
         }
-    }
 
-    max_attempts = 3
-
-    for attempt in range(1, max_attempts + 1):
-        try:
-            print(
-                f"Gemini API isteği: {attempt}/{max_attempts}"
-            )
-
-            response = SESSION.post(
-                url,
-                json=payload,
-                timeout=(20, 240)
-            )
-
-            # Geçici sunucu veya yoğunluk hataları
-            if response.status_code == 429 or response.status_code >= 500:
-                raise requests.HTTPError(
-                    f"Geçici Gemini API hatası: "
-                    f"{response.status_code} - {response.text[:1000]}"
-                )
-
-            # Diğer API hatalarında tekrar denemeye gerek yok.
-            if response.status_code != 200:
-                raise RuntimeError(
-                    f"Gemini API hatası ({response.status_code}): "
-                    f"{response.text[:1800]}"
-                )
-
-            data = response.json()
-
+        for attempt, delay in enumerate(
+            GEMINI_RETRY_DELAYS,
+            start=1
+        ):
             try:
-                raw = data["candidates"][0]["content"]["parts"][0]["text"]
-                result = json.loads(raw)
+                response = SESSION.post(
+                    url,
+                    params={"key": GEMINI_API_KEY},
+                    json=payload,
+                    timeout=(20, 120)
+                )
 
-                if not isinstance(result, dict):
-                    raise ValueError("Gemini JSON çıktısı bir nesne değil.")
+                if response.status_code == 200:
+                    data = response.json()
 
-                print("Gemini senaryosu başarıyla alındı.")
-                return result
+                    candidates = data.get("candidates", [])
+                    if not candidates:
+                        raise ValueError(
+                            "Gemini boş cevap döndürdü."
+                        )
 
-            except (KeyError, IndexError, TypeError, json.JSONDecodeError,
-                    ValueError) as exc:
+                    parts = candidates[0].get(
+                        "content", {}
+                    ).get("parts", [])
+
+                    answer = "".join(
+                        part.get("text", "")
+                        for part in parts
+                        if "text" in part
+                    )
+
+                    result = extract_json(answer)
+
+                    print(f"Başarılı model: {model}")
+                    return result
+
+                # Kimlik doğrulama veya erişim hatası:
+                # Bekleyerek düzelmez; otomasyonu durdur.
+                if response.status_code in (401, 403):
+                    raise RuntimeError(
+                        f"Gemini erişim/kimlik hatası "
+                        f"{response.status_code}: "
+                        f"{response.text[:700]}"
+                    )
+
+                # İstek hatası: prompt veya parametre sorunu olabilir.
+                if response.status_code == 400:
+                    raise RuntimeError(
+                        f"Gemini istek hatası 400: "
+                        f"{response.text[:700]}"
+                    )
+
+                # Model bulunamadı veya desteklenmiyor:
+                # Bir sonraki modele geç.
+                if response.status_code == 404:
+                    raise RuntimeError(
+                        f"Model kullanılamıyor: {model}"
+                    )
+
+                # Kota, hız sınırı veya sunucu hatası.
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise requests.exceptions.HTTPError(
+                        f"Geçici Gemini hatası "
+                        f"{response.status_code}: "
+                        f"{response.text[:500]}"
+                    )
+
                 raise RuntimeError(
-                    f"Gemini geçerli JSON döndürmedi: {str(exc)}"
-                ) from exc
+                    f"Gemini HTTP {response.status_code}: "
+                    f"{response.text[:700]}"
+                )
 
-        except RuntimeError:
-            raise
+            except (
+                requests.exceptions.Timeout,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.HTTPError
+            ) as exc:
+                errors.append(f"{model}: {exc}")
+                print(
+                    f"Geçici hata ({attempt}/"
+                    f"{len(GEMINI_RETRY_DELAYS)}): {exc}"
+                )
 
-        except (
-            requests.Timeout,
-            requests.ConnectionError,
-            requests.HTTPError
-        ) as exc:
+                if attempt < len(GEMINI_RETRY_DELAYS):
+                    print(f"{delay} saniye bekleniyor...")
+                    time.sleep(delay)
 
-            print(f"Gemini bağlantı hatası: {exc}")
+            except ValueError as exc:
+                errors.append(f"{model}: {exc}")
+                print(f"JSON hatası: {exc}")
 
-            if attempt >= max_attempts:
-                raise RuntimeError(
-                    f"Gemini API {max_attempts} denemede yanıt vermedi. "
-                    f"Son hata: {exc}"
-                ) from exc
+                # Bozuk JSON için aynı modele tekrar tekrar
+                # yüklenmek yerine sonraki modele geç.
+                break
 
-            print("10 saniye bekleniyor, yeniden denenecek...")
+            except RuntimeError as exc:
+                errors.append(f"{model}: {exc}")
+                print(f"Model başarısız: {exc}")
+                break
+
+        # Model değiştirmeden önce kısa bekleme
+        if model_index < len(models) - 1:
+            print("Alternatif modele geçiliyor...")
             time.sleep(10)
 
-        except requests.RequestException as exc:
-            raise RuntimeError(
-                f"Gemini isteği başarısız: {exc}"
-            ) from exc
-
-    raise RuntimeError("Gemini API istekleri tamamlanamadı.")
+    raise RuntimeError(
+        "Hiçbir Gemini modeli başarılı olmadı.\n"
+        + "\n".join(errors[-15:])
+    )
 
 
 def create_story():
