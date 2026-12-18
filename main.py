@@ -231,6 +231,7 @@ def license_kind(metadata):
 USED_COMMONS_IMAGES = set()
 
 
+
 def commons_search(query, limit=4, offset=0):
     params = {
         "action": "query",
@@ -246,22 +247,66 @@ def commons_search(query, limit=4, offset=0):
         "iiurlwidth": 1400
     }
 
-    response = SESSION.get(
-        WIKIMEDIA_API,
-        params=params,
-        timeout=45
-    )
-    response.raise_for_status()
+    wait_times = [10, 20, 40, 60, 120]
 
-    data = response.json().get("query", {})
-    pages = data.get("pages", {})
-    pageids = data.get("pageids", [])
+    for attempt in range(6):
+        try:
+            # Wikimedia'ya istekler arasında nefes aldır.
+            time.sleep(2)
 
-    return [
-        pages[pageid]
-        for pageid in pageids
-        if pageid in pages
-    ]
+            response = SESSION.get(
+                WIKIMEDIA_API,
+                params=params,
+                timeout=45
+            )
+
+            if response.status_code == 429:
+                if attempt == 5:
+                    response.raise_for_status()
+
+                retry_after = response.headers.get("Retry-After")
+
+                try:
+                    wait = max(
+                        wait_times[attempt],
+                        int(retry_after)
+                    ) if retry_after else wait_times[attempt]
+                except (ValueError, TypeError):
+                    wait = wait_times[attempt]
+
+                print(
+                    f"  Wikimedia 429: {wait} saniye bekleniyor. "
+                    f"Deneme {attempt + 1}/6"
+                )
+
+                time.sleep(wait)
+                continue
+
+            response.raise_for_status()
+
+            data = response.json().get("query", {})
+            pages = data.get("pages", {})
+            pageids = data.get("pageids", [])
+
+            return [
+                pages[pageid]
+                for pageid in pageids
+                if pageid in pages
+            ]
+
+        except requests.RequestException:
+            if attempt == 5:
+                raise
+
+            wait = wait_times[attempt]
+            print(
+                f"  Wikimedia bağlantı hatası. "
+                f"{wait} saniye sonra tekrar denenecek."
+            )
+            time.sleep(wait)
+
+    return []
+
 
 def clean_html(value):
     value = re.sub(r"<[^>]+>", " ", str(value or ""))
