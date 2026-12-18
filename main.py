@@ -316,79 +316,159 @@ def clean_html(value):
     
 
 
-def commons_search(query, limit=4, continuation=None):
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
-        "gsrsearch": query,
-        "gsrnamespace": 6,
-        "gsrlimit": limit,
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata",
-        "iiurlwidth": 1400
-    }
 
-    if continuation:
-        params.update(continuation)
+def choose_commons_image(query, index):
+    max_rounds = 20
+    candidates_per_round = 4
+    continuation = None
 
-    wait_times = [10, 20, 40, 60, 120]
-
-    for attempt in range(6):
-        time.sleep(2)
+    for round_number in range(max_rounds):
+        print(
+            f"  Görsel arama turu {round_number + 1}/{max_rounds}: "
+            f"{query}"
+        )
 
         try:
-            response = SESSION.get(
-                WIKIMEDIA_API,
-                params=params,
-                timeout=45
+            pages, continuation = commons_search(
+                query,
+                limit=candidates_per_round,
+                continuation=continuation
             )
+        except requests.RequestException as exc:
+            raise RuntimeError(
+                f"Wikimedia bağlantısı kurulamadı: {exc}"
+            ) from exc
 
-            if response.status_code == 429 or response.status_code >= 500:
-                if attempt == 5:
-                    response.raise_for_status()
+        if not pages:
+            print("  Yeni aday kalmadı.")
+            break
 
-                retry_after = response.headers.get("Retry-After")
+        for page in pages:
+            title = page.get("title", "Bilinmeyen dosya")
+            image_id = page.get("pageid", title)
 
-                try:
-                    wait = max(
-                        wait_times[attempt],
-                        int(retry_after)
-                    ) if retry_after else wait_times[attempt]
-                except (ValueError, TypeError):
-                    wait = wait_times[attempt]
-
-                print(
-                    f"  Wikimedia geçici hata "
-                    f"({response.status_code}). "
-                    f"{wait} saniye bekleniyor."
-                )
-                time.sleep(wait)
+            if image_id in USED_COMMONS_IMAGES:
                 continue
 
-            response.raise_for_status()
+            info = (page.get("imageinfo") or [{}])[0]
+            meta = info.get("extmetadata", {})
 
-            data = response.json()
-            query_data = data.get("query", {})
-            pages = query_data.get("pages", {})
+            license_name = license_kind(meta)
+            image_url = info.get("thumburl") or info.get("url")
 
-            return (
-                list(pages.values()),
-                data.get("continue")
+            if not license_name or not image_url:
+                print(f"  Lisans veya görsel adresi uygun değil: {title}")
+                continue
+
+            artist = clean_html(
+                meta.get("Artist", {}).get(
+                    "value", "Belirtilmemiş"
+                )
             )
 
-        except requests.RequestException:
-            if attempt == 5:
-                raise
+            if license_name.startswith("CC BY") and artist.lower() in (
+                "", "belirtilmemiş", "unknown", "unknown author"
+            ):
+                print(f"  Eser sahibi eksik: {title}")
+                continue
 
-            wait = wait_times[attempt]
-            print(
-                f"  Bağlantı hatası. "
-                f"{wait} saniye sonra tekrar denenecek."
-            )
-            time.sleep(wait)
+            path = None
 
-    return [], None
+            try:
+                response = SESSION.get(
+                    image_url,
+                    timeout=60
+                )
+                response.raise_for_status()
+
+                content_type = response.headers.get(
+                    "content-type", ""
+                ).lower()
+
+                if not content_type.startswith("image/"):
+                    print(f"  İndirilen dosya resim değil: {title}")
+                    continue
+
+                suffix = Path(
+                    urlparse(image_url).path
+                ).suffix.lower()
+
+                if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
+                    suffix = {
+                        "image/png": ".png",
+                        "image/webp": ".webp",
+                        "image/jpeg": ".jpg"
+                    }.get(content_type.split(";")[0], ".jpg")
+
+                path = WORK / f"scene_{index:02d}{suffix}"
+                path.write_bytes(response.content)
+
+                if path.stat().st_size < 10_000:
+                    path.unlink(missing_ok=True)
+                    continue
+
+                credit = clean_html(
+                    meta.get("Credit", {}).get("value", "")
+                )
+                attribution = clean_html(
+                    meta.get("Attribution", {}).get("value", "")
+                )
+                description = clean_html(
+                    meta.get("ImageDescription", {}).get("value", "")
+                )
+
+                file_page = (
+                    "https://commons.wikimedia.org/wiki/"
+                    + quote(title.replace(" ", "_"))
+                )
+
+                original_url = info.get(
+                    "descriptionurl", file_page
+                )
+
+                USED_COMMONS_IMAGES.add(image_id)
+
+                print(
+                    f"  Görsel bulundu: {title} "
+                    f"[{license_name}]"
+                )
+
+                return path, {
+                    "title": title.replace("File:", ""),
+                    "author": artist,
+                    "credit": credit,
+                    "attribution": attribution,
+                    "description": description,
+                    "license": license_name,
+                    "file_page": file_page,
+                    "source_url": original_url
+                }
+
+            except requests.RequestException as exc:
+                if path:
+                    path.unlink(missing_ok=True)
+
+                print(f"  Görsel indirilemedi: {exc}")
+                continue
+
+            except OSError as exc:
+                if path:
+                    path.unlink(missing_ok=True)
+
+                print(f"  Dosya kaydedilemedi: {exc}")
+                continue
+
+        # Wikimedia başka sonuç olmadığını bildirdiyse boşuna
+        # aynı aramayı tekrar yapma.
+        if not continuation:
+            print("  Wikimedia başka sonuç olmadığını bildirdi.")
+            break
+
+    raise RuntimeError(
+        f"Uygun lisanslı görsel bulunamadı: {query!r}. "
+        "Sahne atlanmadı; video üretimi durduruldu."
+    )
+
 
 
 
