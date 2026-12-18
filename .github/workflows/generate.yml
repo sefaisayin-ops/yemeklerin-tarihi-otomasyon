@@ -39,7 +39,13 @@ jobs:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: python main.py
-
+- name: Restore video search cache
+  uses: actions/cache@v4
+  with:
+    path: api_cache
+    key: pixabay-video-cache-${{ runner.os }}-${{ github.run_id }}
+    restore-keys: |
+      pixabay-video-cache-${{ runner.os }}- 
       - name: Üretilen dosyaları Artifact olarak yükle
         if: always()
         uses: actions/upload-artifact@v4
