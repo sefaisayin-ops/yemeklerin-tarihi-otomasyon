@@ -317,20 +317,45 @@ def clean_html(value):
 
 
 
+
 def choose_commons_image(query, index):
     max_rounds = 20
     candidates_per_round = 4
+
+    # Önce orijinal arama, sonra giderek genişleyen aramalar.
+    words = query.split()
+    search_queries = [query]
+
+    # Kelimeleri sondan azaltarak daha genel aramalar oluştur.
+    for length in range(len(words) - 1, 1, -1):
+        search_queries.append(" ".join(words[:length]))
+
+    # Kelimelerin yan yana gelen ikililerini de dene.
+    for i in range(len(words) - 1):
+        search_queries.append(" ".join(words[i:i + 2]))
+
+    # Tekrarlanan arama ifadelerini temizle.
+    search_queries = list(dict.fromkeys(
+        q.strip() for q in search_queries if q.strip()
+    ))
+
+    query_index = 0
     continuation = None
 
     for round_number in range(max_rounds):
+        if query_index >= len(search_queries):
+            break
+
+        current_query = search_queries[query_index]
+
         print(
             f"  Görsel arama turu {round_number + 1}/{max_rounds}: "
-            f"{query}"
+            f"{current_query}"
         )
 
         try:
-            pages, continuation = commons_search(
-                query,
+            pages, next_continuation = commons_search(
+                current_query,
                 limit=candidates_per_round,
                 continuation=continuation
             )
@@ -340,8 +365,10 @@ def choose_commons_image(query, index):
             ) from exc
 
         if not pages:
-            print("  Yeni aday kalmadı.")
-            break
+            print("  Bu aramada başka aday bulunamadı.")
+            query_index += 1
+            continuation = None
+            continue
 
         for page in pages:
             title = page.get("title", "Bilinmeyen dosya")
@@ -375,30 +402,26 @@ def choose_commons_image(query, index):
             path = None
 
             try:
-                response = SESSION.get(
-                    image_url,
-                    timeout=60
-                )
+                response = SESSION.get(image_url, timeout=60)
                 response.raise_for_status()
 
                 content_type = response.headers.get(
                     "content-type", ""
-                ).lower()
+                ).lower().split(";")[0].strip()
 
                 if not content_type.startswith("image/"):
                     print(f"  İndirilen dosya resim değil: {title}")
                     continue
 
-                suffix = Path(
-                    urlparse(image_url).path
-                ).suffix.lower()
+                suffix = {
+                    "image/jpeg": ".jpg",
+                    "image/png": ".png",
+                    "image/webp": ".webp"
+                }.get(content_type)
 
-                if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
-                    suffix = {
-                        "image/png": ".png",
-                        "image/webp": ".webp",
-                        "image/jpeg": ".jpg"
-                    }.get(content_type.split(";")[0], ".jpg")
+                if not suffix:
+                    print(f"  Desteklenmeyen görsel biçimi: {title}")
+                    continue
 
                 path = WORK / f"scene_{index:02d}{suffix}"
                 path.write_bytes(response.content)
@@ -458,16 +481,20 @@ def choose_commons_image(query, index):
                 print(f"  Dosya kaydedilemedi: {exc}")
                 continue
 
-        # Wikimedia başka sonuç olmadığını bildirdiyse boşuna
-        # aynı aramayı tekrar yapma.
-        if not continuation:
-            print("  Wikimedia başka sonuç olmadığını bildirdi.")
-            break
+        # Aynı aramada devam edilecek sonuç varsa sayfalamayı sürdür.
+        if next_continuation:
+            continuation = next_continuation
+        else:
+            print("  Bu arama tamamlandı, sonraki ifadeye geçiliyor.")
+            query_index += 1
+            continuation = None
 
     raise RuntimeError(
         f"Uygun lisanslı görsel bulunamadı: {query!r}. "
+        f"{max_rounds} arama turu tamamlandı. "
         "Sahne atlanmadı; video üretimi durduruldu."
     )
+
 
 
 
