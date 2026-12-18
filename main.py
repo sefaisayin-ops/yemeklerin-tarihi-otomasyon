@@ -226,7 +226,12 @@ def license_kind(metadata):
     return None
 
 
-def commons_search(query, limit=40):
+
+# Aynı çalıştırmada aynı Wikimedia görselini tekrar kullanma.
+USED_COMMONS_IMAGES = set()
+
+
+def commons_search(query, limit=4, offset=0):
     params = {
         "action": "query",
         "format": "json",
@@ -234,19 +239,191 @@ def commons_search(query, limit=40):
         "gsrsearch": query,
         "gsrnamespace": 6,
         "gsrlimit": limit,
+        "gsroffset": offset,
+        "indexpageids": 1,
         "prop": "imageinfo",
         "iiprop": "url|extmetadata",
         "iiurlwidth": 1400
     }
-    response = SESSION.get(WIKIMEDIA_API, params=params, timeout=45)
-    response.raise_for_status()
-    pages = response.json().get("query", {}).get("pages", {})
-    return list(pages.values())
 
+    response = SESSION.get(
+        WIKIMEDIA_API,
+        params=params,
+        timeout=45
+    )
+    response.raise_for_status()
+
+    data = response.json().get("query", {})
+    pages = data.get("pages", {})
+    pageids = data.get("pageids", [])
+
+    return [
+        pages[pageid]
+        for pageid in pageids
+        if pageid in pages
+    ]
 
 def clean_html(value):
     value = re.sub(r"<[^>]+>", " ", str(value or ""))
     return re.sub(r"\s+", " ", value).strip()
+    
+    
+
+def choose_commons_image(query, index):
+    max_rounds = 20
+    candidates_per_round = 4
+
+    for round_number in range(max_rounds):
+        offset = round_number * candidates_per_round
+
+        print(
+            f"  Görsel arama turu {round_number + 1}/{max_rounds}: "
+            f"{query}"
+        )
+
+        try:
+            pages = commons_search(
+                query,
+                limit=candidates_per_round,
+                offset=offset
+            )
+        except requests.RequestException as exc:
+            print(f"  Wikimedia arama hatası: {exc}")
+            continue
+
+        if not pages:
+            print("  Bu turda yeni görsel adayı bulunamadı.")
+            continue
+
+        for page in pages:
+            title = page.get("title", "Bilinmeyen dosya")
+            image_id = page.get("pageid", title)
+
+            if image_id in USED_COMMONS_IMAGES:
+                print(f"  Tekrarlanan görsel atlandı: {title}")
+                continue
+
+            info = (page.get("imageinfo") or [{}])[0]
+            meta = info.get("extmetadata", {})
+
+            # Önce lisans kontrolü, sonra indirme.
+            license_name = license_kind(meta)
+            image_url = info.get("thumburl") or info.get("url")
+
+            if not license_name:
+                print(f"  Uygun olmayan lisans: {title}")
+                continue
+
+            if not image_url:
+                print(f"  Görsel adresi bulunamadı: {title}")
+                continue
+
+            artist = clean_html(
+                meta.get("Artist", {}).get(
+                    "value", "Belirtilmemiş"
+                )
+            )
+
+            credit = clean_html(
+                meta.get("Credit", {}).get("value", "")
+            )
+
+            attribution = clean_html(
+                meta.get("Attribution", {}).get("value", "")
+            )
+
+            description = clean_html(
+                meta.get("ImageDescription", {}).get("value", "")
+            )
+
+            # CC BY görsellerinde eser sahibinin bilgisi zorunlu.
+            if license_name.startswith("CC BY") and artist.lower() in (
+                "", "belirtilmemiş", "unknown", "unknown author"
+            ):
+                print(f"  Eser sahibi bilgisi eksik: {title}")
+                continue
+
+            path = None
+
+            try:
+                response = SESSION.get(
+                    image_url,
+                    timeout=60
+                )
+                response.raise_for_status()
+
+                if not response.headers.get(
+                    "content-type", ""
+                ).lower().startswith("image/"):
+                    print(f"  Geçersiz görsel dosyası: {title}")
+                    continue
+
+                suffix = Path(
+                    urlparse(image_url).path
+                ).suffix.lower()
+
+                if suffix not in (
+                    ".jpg", ".jpeg", ".png", ".webp"
+                ):
+                    suffix = ".jpg"
+
+                path = WORK / f"scene_{index:02d}{suffix}"
+                path.write_bytes(response.content)
+
+                if path.stat().st_size < 10_000:
+                    path.unlink(missing_ok=True)
+                    print(f"  Dosya boyutu yetersiz: {title}")
+                    continue
+
+                file_page = (
+                    "https://commons.wikimedia.org/wiki/"
+                    + quote(title.replace(" ", "_"))
+                )
+
+                original_url = info.get(
+                    "descriptionurl", file_page
+                )
+
+                USED_COMMONS_IMAGES.add(image_id)
+
+                print(
+                    f"  Görsel bulundu: {title} "
+                    f"[{license_name}]"
+                )
+
+                return path, {
+                    "title": title.replace("File:", ""),
+                    "author": artist,
+                    "credit": credit,
+                    "attribution": attribution,
+                    "description": description,
+                    "license": license_name,
+                    "file_page": file_page,
+                    "source_url": original_url
+                }
+
+            except requests.RequestException as exc:
+                if path:
+                    path.unlink(missing_ok=True)
+
+                print(f"  Görsel indirilemedi: {exc}")
+                continue
+
+            except OSError as exc:
+                if path:
+                    path.unlink(missing_ok=True)
+
+                print(f"  Dosya işlemi başarısız: {exc}")
+                continue
+
+    raise RuntimeError(
+        f"{max_rounds} arama turunda uygun görsel bulunamadı: "
+        f"{query!r}. Sahne atlanmadı; video üretimi durduruldu."
+    )
+
+
+
+
 
 
 def choose_commons_image(query, index):
