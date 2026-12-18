@@ -1,57 +1,50 @@
-
 name: Yemeklerin Tarihi Video Üretimi
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  generate:
+  build-video:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Depoyu indir
         uses: actions/checkout@v4
 
-      - name: Python kurulumu
+      - name: Python kur
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
-      - name: Gerekli sistem paketleri
+      - name: FFmpeg ve yazı tipi kur
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-      - name: Python paketlerini yükle
+      - name: Python paketlerini kur
         run: |
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Videoyu oluştur ve YouTube'a yükle
+      - name: Videoyu üret
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          GEMINI_MODEL: gemini-3.8-flash
+          # İsteğe bağlı ücretsiz stok video anahtarları (tanımlı değilse yalnızca Wikimedia kullanılır)
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: python main.py
 
-      - name: Video ve açıklama dosyalarını sakla
+      - name: Üretilen dosyaları Artifact olarak yükle
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: yemeklerin-tarihi-video
-          path: |
-            video.mp4
-            description.txt
-            captions.srt
-          if-no-files-found: ignore
-
-
-
-      - name: Çıktıları yükle
-        uses: actions/upload-artifact@v4
-        with:
-          name: yemeklerin-tarihi-ciktilar
           path: output/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7
-
