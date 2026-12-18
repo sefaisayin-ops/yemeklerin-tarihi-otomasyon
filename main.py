@@ -184,7 +184,7 @@ Kurallar:
 - Görsel arama terimleri İngilizce olsun; tarihî eser, yemek, eski fotoğraf veya üretim süreci gibi somut şeyleri tarif etsin.
 - Dönemi, atmosferi, renkleri ve görsel yaklaşımı yemeğin gerçek tarihine göre seç; bütün videolara aynı estetiği uygulama.
 - Video aramasında hareketli tarihî görüntü, mutfak/üretim görüntüsü veya konuyla ilgili B-roll tarif et.
-- En az 2 güvenilir tarih/akademik/müze/ansiklopedi kaynağı ver. URL uydurma.
+- En az 10 güvenilir tarih/akademik/müze/ansiklopedi kaynağı ver. URL uydurma.
 - Kaynak URL'leri mümkünse kurumsal, müze, üniversite veya saygın ansiklopedi sayfaları olsun.
 - Kaynaklar görsel lisansı değildir; görsellerin lisansı ayrıca doğrulanacaktır.
 """
