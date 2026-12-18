@@ -37,6 +37,12 @@ SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": USER_AGENT})
 
 
+CACHE_DIR = ROOT / "api_cache"
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "").strip()
+PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "").strip()
+
 def run(cmd):
     """Komutu çalıştır; hata varsa anlaşılır biçimde dur."""
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -829,6 +835,433 @@ def download_commons_video(query, index):
     )
 
     return None
+    
+    
+    
+def video_quality_score(width, height, duration=0):
+    """Dikey Shorts formatına ve çözünürlüğe göre video puanlar."""
+    width = int(width or 0)
+    height = int(height or 0)
+    duration = float(duration or 0)
+
+    if width < 640 or height < 360:
+        return -1
+
+    ratio = width / max(height, 1)
+
+    # 9:16 formatına yakınlık
+    target_ratio = 9 / 16
+    ratio_score = max(
+        0,
+        100 - abs(ratio - target_ratio) * 100
+    )
+
+    resolution_score = min(
+        (width * height) / (1080 * 1920) * 100,
+        100
+    )
+
+    # Çok kısa veya aşırı uzun videoları geriye at.
+    duration_score = 20
+
+    if 5 <= duration <= 60:
+        duration_score = 40
+    elif 2 <= duration <= 120:
+        duration_score = 20
+    else:
+        duration_score = 0
+
+    return (
+        ratio_score * 0.35
+        + resolution_score * 0.45
+        + duration_score * 0.20
+    )
+
+
+def download_video_file(url, output_path):
+    """Video dosyasını güvenli boyut sınırıyla indirir."""
+    if not url or not url.startswith("https://"):
+        return False
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    temporary_path = output_path.with_suffix(
+        output_path.suffix + ".part"
+    )
+
+    max_bytes = MAX_CLIP_MB * 1024 * 1024
+
+    try:
+        response = SESSION.get(
+            url,
+            headers=HEADERS,
+            stream=True,
+            timeout=(25, 120)
+        )
+        response.raise_for_status()
+
+        content_length = int(
+            response.headers.get("Content-Length", "0") or 0
+        )
+
+        if content_length and content_length > max_bytes:
+            response.close()
+            return False
+
+        total = 0
+
+        with open(temporary_path, "wb") as file:
+            for chunk in response.iter_content(1024 * 128):
+                if not chunk:
+                    continue
+
+                total += len(chunk)
+
+                if total > max_bytes:
+                    raise RuntimeError(
+                        "Video boyutu sınırı aşıldı."
+                    )
+
+                file.write(chunk)
+
+        response.close()
+
+        if total < 50_000:
+            return False
+
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries",
+                "format=duration:stream=codec_type,width,height",
+                "-of", "json",
+                str(temporary_path)
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30
+        )
+
+        if probe.returncode != 0:
+            return False
+
+        probe_data = json.loads(probe.stdout)
+        streams = probe_data.get("streams", [])
+
+        if not any(
+            stream.get("codec_type") == "video"
+            for stream in streams
+        ):
+            return False
+
+        os.replace(temporary_path, output_path)
+
+        return True
+
+    except Exception as exc:
+        print(f"Video indirme hatası: {exc}")
+        return False
+
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def stock_search_queries(query):
+    """Arama kalitesini koruyarak sınırlı sorgu üretir."""
+    query = str(query or "").strip()
+
+    if not query:
+        return []
+
+    queries = [query]
+
+    # Video sorgusunu gereksiz yere genelleştirmeden
+    # yalnızca bir alternatif üret.
+    cleaned = re.sub(
+        r"\b(historical|history|footage|video|4k)\b",
+        "",
+        query,
+        flags=re.I
+    )
+
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    if cleaned and cleaned.lower() != query.lower():
+        queries.append(cleaned)
+
+    return queries[:2]
+
+
+def search_pexels_video(query, index):
+    """Pexels API'den dikey ve yüksek çözünürlüklü video bulur."""
+    if not PEXELS_API_KEY:
+        print("PEXELS_API_KEY yok, Pexels atlanıyor.")
+        return None
+
+    headers = {
+        "Authorization": PEXELS_API_KEY
+    }
+
+    for search_query in stock_search_queries(query):
+        try:
+            print(f"Pexels aranıyor: {search_query}")
+
+            response = SESSION.get(
+                "https://api.pexels.com/v1/videos/search",
+                headers=headers,
+                params={
+                    "query": search_query,
+                    "orientation": "portrait",
+                    "size": "medium",
+                    "per_page": 20
+                },
+                timeout=(20, 45)
+            )
+
+            response.raise_for_status()
+            data = response.json()
+
+            videos = data.get("videos", [])
+
+            ranked = []
+
+            for video in videos:
+                duration = video.get("duration", 0)
+
+                for file_info in video.get("video_files", []):
+                    width = file_info.get("width", 0)
+                    height = file_info.get("height", 0)
+                    link = file_info.get("link", "")
+
+                    if not link:
+                        continue
+
+                    if file_info.get("file_type") not in (
+                        "video/mp4",
+                        "video/webm"
+                    ):
+                        continue
+
+                    score = video_quality_score(
+                        width,
+                        height,
+                        duration
+                    )
+
+                    if score < 35:
+                        continue
+
+                    ranked.append((
+                        score,
+                        video,
+                        file_info
+                    ))
+
+            ranked.sort(
+                key=lambda item: item[0],
+                reverse=True
+            )
+
+            for score, video, file_info in ranked[:8]:
+                output_path = WORK / (
+                    f"pexels_{index}_{video.get('id')}.mp4"
+                )
+
+                if download_video_file(
+                    file_info["link"],
+                    output_path
+                ):
+                    photographer = video.get(
+                        "user", {}
+                    ).get("name", "Bilinmeyen")
+
+                    page_url = video.get("url", "")
+
+                    credit = (
+                        f"Pexels video | "
+                        f"Katkı sağlayan: {photographer} | "
+                        f"Video: {page_url} | "
+                        f"Kaynak: https://www.pexels.com"
+                    )
+
+                    print(
+                        f"Pexels videosu bulundu. "
+                        f"Kalite puanı: {score:.1f}"
+                    )
+
+                    return str(output_path), credit
+
+        except Exception as exc:
+            print(f"Pexels arama hatası: {exc}")
+
+    return None
+
+
+def pixabay_cache_path(query):
+    key = hashlib.sha256(
+        query.lower().encode("utf-8")
+    ).hexdigest()
+
+    return CACHE_DIR / f"pixabay_{key}.json"
+
+
+def search_pixabay_cached(query):
+    """Pixabay API yanıtını 24 saat saklar."""
+    cache_path = pixabay_cache_path(query)
+
+    if cache_path.exists():
+        try:
+            cached = json.loads(
+                cache_path.read_text(encoding="utf-8")
+            )
+
+            age = time.time() - cached.get("saved_at", 0)
+
+            if age < 86400:
+                print("Pixabay önbelleği kullanılıyor.")
+                return cached.get("data", {})
+
+        except Exception:
+            pass
+
+    response = SESSION.get(
+        "https://pixabay.com/api/videos/",
+        params={
+            "key": PIXABAY_API_KEY,
+            "q": query,
+            "lang": "en",
+            "video_type": "film",
+            "per_page": 20,
+            "safesearch": "true"
+        },
+        timeout=(20, 45)
+    )
+
+    response.raise_for_status()
+    data = response.json()
+
+    cache_path.write_text(
+        json.dumps({
+            "saved_at": time.time(),
+            "data": data
+        }, ensure_ascii=False),
+        encoding="utf-8"
+    )
+
+    return data
+
+
+def search_pixabay_video(query, index):
+    """Pixabay'den uygun çözünürlükte gerçek video arar."""
+    if not PIXABAY_API_KEY:
+        print("PIXABAY_API_KEY yok, Pixabay atlanıyor.")
+        return None
+
+    for search_query in stock_search_queries(query):
+        try:
+            print(f"Pixabay aranıyor: {search_query}")
+
+            data = search_pixabay_cached(search_query)
+
+            ranked = []
+
+            for video in data.get("hits", []):
+                duration = video.get("duration", 0)
+                files = video.get("videos", {})
+
+                for quality_name, file_info in files.items():
+                    link = file_info.get("url", "")
+
+                    if not link:
+                        continue
+
+                    width = file_info.get("width", 0)
+                    height = file_info.get("height", 0)
+
+                    score = video_quality_score(
+                        width,
+                        height,
+                        duration
+                    )
+
+                    if score < 35:
+                        continue
+
+                    ranked.append((
+                        score,
+                        video,
+                        quality_name,
+                        file_info
+                    ))
+
+            ranked.sort(
+                key=lambda item: item[0],
+                reverse=True
+            )
+
+            for score, video, quality, file_info in ranked[:8]:
+                output_path = WORK / (
+                    f"pixabay_{index}_{video.get('id')}.mp4"
+                )
+
+                if download_video_file(
+                    file_info["url"],
+                    output_path
+                ):
+                    contributor = video.get(
+                        "user", "Bilinmeyen"
+                    )
+
+                    page_url = video.get("pageURL", "")
+
+                    credit = (
+                        f"Pixabay video | "
+                        f"Katkı sağlayan: {contributor} | "
+                        f"Video: {page_url} | "
+                        f"Kaynak: https://pixabay.com"
+                    )
+
+                    print(
+                        f"Pixabay videosu bulundu. "
+                        f"Kalite puanı: {score:.1f}"
+                    )
+
+                    return str(output_path), credit
+
+        except Exception as exc:
+            print(f"Pixabay arama hatası: {exc}")
+
+    return None
+
+
+def download_stock_video(query, index):
+    """Stok video kaynaklarını sırayla dener."""
+    providers = [
+        ("Pexels", search_pexels_video),
+        ("Pixabay", search_pixabay_video)
+    ]
+
+    for provider_name, provider_function in providers:
+        print(f"\n{provider_name} video kaynağı deneniyor...")
+
+        try:
+            result = provider_function(query, index)
+
+            if result:
+                return result
+
+        except Exception as exc:
+            print(
+                f"{provider_name} başarısız: {exc}"
+            )
+
+    return None
+
 
 
 
@@ -1209,10 +1642,57 @@ def main():
         scene_texts.append(scene["narration"])
         durations.append(duration)
         video_path = WORK / f"scene_{i:02d}.mp4"
-        clip = download_commons_video(
+        
+# 1. Önce Wikimedia Commons videosu
+clip = download_commons_video(
     scene.get("video_query", ""),
     index
 )
+
+clip_credit = None
+
+# 2. Commons videosu yoksa profesyonel stok videolar
+if not clip:
+    stock_result = download_stock_video(
+        scene.get("video_query", ""),
+        index
+    )
+
+    if stock_result:
+        clip, clip_credit = stock_result
+
+# 3. Video bulunduysa video kullan
+if clip:
+    if clip_credit:
+        credits.append(clip_credit)
+
+    make_scene_from_clip(
+        clip,
+        scene_video,
+        duration
+    )
+
+# 4. Bütün video kaynakları başarısızsa son çare görsel
+else:
+    print(
+        "Video kaynaklarının hiçbiri uygun sonuç vermedi. "
+        "Son seçenek olarak lisanslı görsel kullanılacak."
+    )
+
+    image_path, credit = choose_commons_image(
+        scene.get("image_query", ""),
+        index
+    )
+
+    credits.append(credit)
+
+    make_scene_video(
+        image_path,
+        scene_video,
+        duration
+    )
+
+
 
 if clip:
     make_scene_from_clip(
