@@ -48,3 +48,9 @@ jobs:
           path: output/
           if-no-files-found: warn
           retention-days: 7
+
+
+- name: Install system tools
+  run: |
+    sudo apt-get update
+    sudo apt-get install -y ffmpeg espeak-ng
