@@ -44,3 +44,14 @@ jobs:
             description.txt
             captions.srt
           if-no-files-found: ignore
+
+
+
+      - name: Çıktıları yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: yemeklerin-tarihi-ciktilar
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
+
