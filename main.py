@@ -29,7 +29,8 @@ VOICE = "tr-TR-AhmetNeural"
 WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "YemeklerinTarihiVideoBot/1.0 (educational video project)"
 WIDTH, HEIGHT, FPS = 1080, 1920, 30
-MIN_SECONDS, MAX_SECONDS = 30, 60
+MIN_SECONDS, MAX_SECONDS = 30, 45
+MAX_CLIP_BYTES = 120 * 1024 * 1024
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": USER_AGENT})
 
@@ -53,90 +54,29 @@ def check_tools():
             raise RuntimeError(f"{tool} bulunamadı. GitHub Actions workflow dosyası bunu kurmalıdır.")
 
 
-
-
 def gemini_json(prompt):
     if not GEMINI_API_KEY:
-        raise RuntimeError(
-            "GEMINI_API_KEY bulunamadı. GitHub Secrets içine eklemelisin."
-        )
-
+        raise RuntimeError("GEMINI_API_KEY bulunamadı. GitHub Secrets içine eklemelisin.")
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     )
-
     payload = {
-        "contents": [
-            {"role": "user", "parts": [{"text": prompt}]}
-        ],
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.75,
             "responseMimeType": "application/json"
         }
     }
-
-    waits = [20, 45, 90]
-
-    for attempt in range(4):
-        try:
-            print(f"Gemini isteği: {attempt + 1}/4")
-
-            response = SESSION.post(
-                url,
-                json=payload,
-                timeout=(20, 180)
-            )
-
-            if response.status_code == 200:
-                try:
-                    data = response.json()
-                finally:
-                    response.close()
-
-                raw = data["candidates"][0]["content"]["parts"][0]["text"]
-                return json.loads(raw)
-
-            status = response.status_code
-            error_text = response.text[:1800]
-            response.close()
-
-            if status not in (429, 500, 502, 503, 504):
-                raise RuntimeError(
-                    f"Gemini API hatası ({status}): {error_text}"
-                )
-
-            if attempt == 3:
-                raise RuntimeError(
-                    f"Gemini 4 denemede de başarısız ({status}): "
-                    f"{error_text}"
-                )
-
-            wait = waits[attempt]
-            print(f"Gemini geçici hata ({status}). {wait} saniye beklenecek.")
-            time.sleep(wait)
-
-        except (
-            requests.exceptions.Timeout,
-            requests.exceptions.ConnectionError
-        ) as exc:
-            if attempt == 3:
-                raise RuntimeError(
-                    f"Gemini bağlantısı 4 denemede başarısız: {exc}"
-                ) from exc
-
-            wait = waits[attempt]
-            print(f"Bağlantı hatası. {wait} saniye sonra tekrar denenecek.")
-            time.sleep(wait)
-
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
-            raise RuntimeError(
-                f"Gemini geçerli JSON döndürmedi: {exc}"
-            ) from exc
-
-    raise RuntimeError("Gemini isteği tamamlanamadı.")
-
-
+    response = SESSION.post(url, json=payload, timeout=120)
+    if response.status_code != 200:
+        raise RuntimeError(f"Gemini API hatası ({response.status_code}): {response.text[:1800]}")
+    data = response.json()
+    try:
+        raw = data["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(raw)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Gemini geçerli JSON döndürmedi: {data}") from exc
 
 
 def create_story():
@@ -154,7 +94,9 @@ Uydurma tarih, kişi, alıntı veya kesinlik kullanma. Emin olmadığın ayrınt
   "scenes": [
     {{
       "narration": "Türkçe seslendirilecek kısa cümleler",
-      "image_query": "Wikimedia Commons için İngilizce, somut görsel arama terimi"
+      "video_query": "Wikimedia Commons için İngilizce hareketli klip arama terimi",
+      "image_query": "Wikimedia Commons için İngilizce fotoğraf arama terimi",
+      "camera": "fotoğraf için kısa kamera hareketi: push-in, pan-left, pan-right veya pull-out"
     }}
   ],
   "sources": [
@@ -164,35 +106,16 @@ Uydurma tarih, kişi, alıntı veya kesinlik kullanma. Emin olmadığın ayrınt
 
 Kurallar:
 - 6 ila 8 sahne üret.
-- Toplam seslendirme yaklaşık 75-115 Türkçe kelime olsun; normal konuşma hızında 30-60 saniye hedefle.
+- Toplam seslendirme yaklaşık 75-95 Türkçe kelime olsun; normal konuşma hızında 30-45 saniye hedefle.
 - İlk sahne merak uyandırsın; son sahne kısa ve akılda kalıcı bitsin.
 - Her sahne tek bir görsel fikri anlatsın.
-
-KAYNAK SEÇİMİ KURALLARI:
-
-- Öncelikle bot erişimini genellikle engellemeyen,
-  herkese açık ve doğrudan açılabilen web sayfalarını seç.
-- Üniversiteler, müzeler, devlet kurumları,
-  açık akademik arşivler ve açık erişimli yayınları tercih et.
-- Britannica gibi otomatik erişimi kısıtlayabilen
-  siteleri mümkünse tercih etme.
-- Giriş, üyelik veya ücretli abonelik gerektiren
-  kaynakları kullanma.
-- Kaynak URL'si doğrudan ilgili makaleye gitmeli.
-- Ana sayfa, arama sonucu veya uydurma URL verme.
-- Kaynakların tarihsel iddiaları gerçekten desteklediğinden emin ol.
-- Her kaynak için gerçek başlık ve tam URL ver.
-- Emin olmadığın kaynağı ekleme.
-- En az 30 farklı güvenilir tarih/akademik/müze kaynağı ver.
-- Her kaynak için doğrudan makale URL'si kullan.
-- Bot erişimine açık, herkese açık sayfaları tercih et.
-- Üyelik veya ücret gerektiren kaynakları tercih etme.
+- Her sahne için video_query, image_query ve camera alanlarını doldur.
 - Görsel arama terimleri İngilizce olsun; tarihî eser, yemek, eski fotoğraf veya üretim süreci gibi somut şeyleri tarif etsin.
+- Dönemi, atmosferi, renkleri ve görsel yaklaşımı yemeğin gerçek tarihine göre seç; bütün videolara aynı estetiği uygulama.
+- Video aramasında hareketli tarihî görüntü, mutfak/üretim görüntüsü veya konuyla ilgili B-roll tarif et.
+- En az 2 güvenilir tarih/akademik/müze/ansiklopedi kaynağı ver. URL uydurma.
 - Kaynak URL'leri mümkünse kurumsal, müze, üniversite veya saygın ansiklopedi sayfaları olsun.
 - Kaynaklar görsel lisansı değildir; görsellerin lisansı ayrıca doğrulanacaktır.
-- ShareAlike, NonCommercial, NoDerivatives lisanslarını kabul etme.
-- Yalnızca CC BY lisansı; sürüm belirtilmiş olmalı.
-- Yalnızca Public Domain, CC0 ve CC BY (SA olmayan) lisansları kabul et.
 """
     story = gemini_json(prompt)
     if not isinstance(story.get("scenes"), list) or not 5 <= len(story["scenes"]) <= 9:
@@ -200,6 +123,8 @@ KAYNAK SEÇİMİ KURALLARI:
     for i, scene in enumerate(story["scenes"], 1):
         if not scene.get("narration") or not scene.get("image_query"):
             raise RuntimeError(f"{i}. sahnede anlatım veya görsel arama terimi eksik.")
+        scene.setdefault("video_query", scene["image_query"])
+        scene.setdefault("camera", "push-in")
     return story
 
 
@@ -226,14 +151,7 @@ def license_kind(metadata):
     return None
 
 
-
-# Aynı çalıştırmada aynı Wikimedia görselini tekrar kullanma.
-USED_COMMONS_IMAGES = set()
-
-
-
-
-def commons_search(query, limit=4, continuation=None):
+def commons_search(query, limit=12):
     params = {
         "action": "query",
         "format": "json",
@@ -245,356 +163,162 @@ def commons_search(query, limit=4, continuation=None):
         "iiprop": "url|extmetadata",
         "iiurlwidth": 1400
     }
-
-    if continuation:
-        params.update(continuation)
-
-    wait_times = [10, 20, 40, 60, 120]
-
-    for attempt in range(6):
-        time.sleep(2)
-
-        try:
-            response = SESSION.get(
-                WIKIMEDIA_API,
-                params=params,
-                timeout=45
-            )
-
-            if response.status_code == 429 or response.status_code >= 500:
-                if attempt == 5:
-                    response.raise_for_status()
-
-                retry_after = response.headers.get("Retry-After")
-
-                try:
-                    wait = max(
-                        wait_times[attempt],
-                        int(retry_after)
-                    ) if retry_after else wait_times[attempt]
-                except (ValueError, TypeError):
-                    wait = wait_times[attempt]
-
-                print(
-                    f"  Wikimedia geçici hata "
-                    f"({response.status_code}). "
-                    f"{wait} saniye bekleniyor."
-                )
-                time.sleep(wait)
-                continue
-
-            response.raise_for_status()
-
-            data = response.json()
-            query_data = data.get("query", {})
-            pages = query_data.get("pages", {})
-
-            return (
-                list(pages.values()),
-                data.get("continue")
-            )
-
-        except requests.RequestException:
-            if attempt == 5:
-                raise
-
-            wait = wait_times[attempt]
-            print(
-                f"  Bağlantı hatası. "
-                f"{wait} saniye sonra tekrar denenecek."
-            )
-            time.sleep(wait)
-
-    return [], None
-
+    response = SESSION.get(WIKIMEDIA_API, params=params, timeout=45)
+    response.raise_for_status()
+    pages = response.json().get("query", {}).get("pages", {})
+    return list(pages.values())
 
 
 def clean_html(value):
     value = re.sub(r"<[^>]+>", " ", str(value or ""))
     return re.sub(r"\s+", " ", value).strip()
-    
-    
-
-
 
 
 def choose_commons_image(query, index):
-    max_rounds = 20
-    candidates_per_round = 4
-
-    # Önce orijinal arama, sonra giderek genişleyen aramalar.
-    words = query.split()
-    search_queries = [query]
-
-    # Kelimeleri sondan azaltarak daha genel aramalar oluştur.
-    for length in range(len(words) - 1, 1, -1):
-        search_queries.append(" ".join(words[:length]))
-
-    # Kelimelerin yan yana gelen ikililerini de dene.
-    for i in range(len(words) - 1):
-        search_queries.append(" ".join(words[i:i + 2]))
-
-    # Tekrarlanan arama ifadelerini temizle.
-    search_queries = list(dict.fromkeys(
-        q.strip() for q in search_queries if q.strip()
-    ))
-
-    query_index = 0
-    continuation = None
-
-    for round_number in range(max_rounds):
-        if query_index >= len(search_queries):
-            break
-
-        current_query = search_queries[query_index]
-
-        print(
-            f"  Görsel arama turu {round_number + 1}/{max_rounds}: "
-            f"{current_query}"
-        )
-
-        try:
-            pages, next_continuation = commons_search(
-                current_query,
-                limit=candidates_per_round,
-                continuation=continuation
-            )
-        except requests.RequestException as exc:
-            raise RuntimeError(
-                f"Wikimedia bağlantısı kurulamadı: {exc}"
-            ) from exc
-
-        if not pages:
-            print("  Bu aramada başka aday bulunamadı.")
-            query_index += 1
-            continuation = None
+    pages = commons_search(query)
+    for page in pages:
+        info = (page.get("imageinfo") or [{}])[0]
+        meta = info.get("extmetadata", {})
+        license_name = license_kind(meta)
+        image_url = info.get("thumburl") or info.get("url")
+        if not license_name or not image_url:
             continue
-
-        for page in pages:
-            title = page.get("title", "Bilinmeyen dosya")
-            image_id = page.get("pageid", title)
-
-            if image_id in USED_COMMONS_IMAGES:
+        # Sadece Commons'ın sağladığı dosya URL'sini indir.
+        try:
+            r = SESSION.get(image_url, timeout=60)
+            r.raise_for_status()
+            if not r.headers.get("content-type", "").lower().startswith("image/"):
+                continue
+            suffix = Path(urlparse(image_url).path).suffix.lower()
+            if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
+                suffix = ".jpg"
+            path = WORK / f"scene_{index:02d}{suffix}"
+            path.write_bytes(r.content)
+            if path.stat().st_size < 10_000:
+                path.unlink(missing_ok=True)
                 continue
 
-            info = (page.get("imageinfo") or [{}])[0]
-            meta = info.get("extmetadata", {})
+            title = page.get("title", "Bilinmeyen dosya").replace("File:", "")
+            artist = clean_html(meta.get("Artist", {}).get("value", "Belirtilmemiş"))
+            credit = clean_html(meta.get("Credit", {}).get("value", ""))
+            attribution = clean_html(meta.get("Attribution", {}).get("value", ""))
+            description = clean_html(meta.get("ImageDescription", {}).get("value", ""))
+            file_page = "https://commons.wikimedia.org/wiki/" + quote(page.get("title", "").replace(" ", "_"))
+            original_url = info.get("descriptionurl", file_page)
 
-            license_name = license_kind(meta)
-            image_url = info.get("thumburl") or info.get("url")
-
-            if not license_name or not image_url:
-                print(f"  Lisans veya görsel adresi uygun değil: {title}")
+            # CC BY için atıf bilgisi yoksa görseli kullanma.
+            if license_name.startswith("CC BY") and artist.lower() in ("", "belirtilmemiş", "unknown", "unknown author"):
+                path.unlink(missing_ok=True)
                 continue
 
-            artist = clean_html(
-                meta.get("Artist", {}).get(
-                    "value", "Belirtilmemiş"
-                )
-            )
-
-            if license_name.startswith("CC BY") and artist.lower() in (
-                "", "belirtilmemiş", "unknown", "unknown author"
-            ):
-                print(f"  Eser sahibi eksik: {title}")
-                continue
-
-            path = None
-
-            try:
-                response = SESSION.get(image_url, timeout=60)
-                response.raise_for_status()
-
-                content_type = response.headers.get(
-                    "content-type", ""
-                ).lower().split(";")[0].strip()
-
-                if not content_type.startswith("image/"):
-                    print(f"  İndirilen dosya resim değil: {title}")
-                    continue
-
-                suffix = {
-                    "image/jpeg": ".jpg",
-                    "image/png": ".png",
-                    "image/webp": ".webp"
-                }.get(content_type)
-
-                if not suffix:
-                    print(f"  Desteklenmeyen görsel biçimi: {title}")
-                    continue
-
-                path = WORK / f"scene_{index:02d}{suffix}"
-                path.write_bytes(response.content)
-
-                if path.stat().st_size < 10_000:
-                    path.unlink(missing_ok=True)
-                    continue
-
-                credit = clean_html(
-                    meta.get("Credit", {}).get("value", "")
-                )
-                attribution = clean_html(
-                    meta.get("Attribution", {}).get("value", "")
-                )
-                description = clean_html(
-                    meta.get("ImageDescription", {}).get("value", "")
-                )
-
-                file_page = (
-                    "https://commons.wikimedia.org/wiki/"
-                    + quote(title.replace(" ", "_"))
-                )
-
-                original_url = info.get(
-                    "descriptionurl", file_page
-                )
-
-                USED_COMMONS_IMAGES.add(image_id)
-
-                print(
-                    f"  Görsel bulundu: {title} "
-                    f"[{license_name}]"
-                )
-
-                return path, {
-                    "title": title.replace("File:", ""),
-                    "author": artist,
-                    "credit": credit,
-                    "attribution": attribution,
-                    "description": description,
-                    "license": license_name,
-                    "file_page": file_page,
-                    "source_url": original_url
-                }
-
-            except requests.RequestException as exc:
-                if path:
-                    path.unlink(missing_ok=True)
-
-                print(f"  Görsel indirilemedi: {exc}")
-                continue
-
-            except OSError as exc:
-                if path:
-                    path.unlink(missing_ok=True)
-
-                print(f"  Dosya kaydedilemedi: {exc}")
-                continue
-
-        # Aynı aramada devam edilecek sonuç varsa sayfalamayı sürdür.
-        if next_continuation:
-            continuation = next_continuation
-        else:
-            print("  Bu arama tamamlandı, sonraki ifadeye geçiliyor.")
-            query_index += 1
-            continuation = None
-
+            return path, {
+                "title": title,
+                "author": artist,
+                "credit": credit,
+                "attribution": attribution,
+                "description": description,
+                "license": license_name,
+                "file_page": file_page,
+                "source_url": original_url
+            }
+        except requests.RequestException:
+            continue
     raise RuntimeError(
-        f"Uygun lisanslı görsel bulunamadı: {query!r}. "
-        f"{max_rounds} arama turu tamamlandı. "
-        "Sahne atlanmadı; video üretimi durduruldu."
+        f"Wikimedia Commons üzerinde lisansı doğrulanmış uygun görsel bulunamadı: {query!r}. "
+        "Telif riski almamak için bu sahnede başka lisanslı görsel kullanılmadı."
     )
 
 
 
+def download_commons_video(query, index):
+    """Lisansı kabul edilen Commons video dosyası indir; bulunamazsa None döndür."""
+    for page in commons_search(query, limit=20):
+        info = (page.get("imageinfo") or [{}])[0]
+        mime = str(info.get("mime", "")).lower()
+        video_url = info.get("url", "")
+        ext = Path(urlparse(video_url).path).suffix.lower()
+        if not (mime.startswith("video/") or ext in (".webm", ".ogv", ".ogg", ".mp4", ".mov")):
+            continue
+        meta = info.get("extmetadata", {})
+        license_name = license_kind(meta)
+        if not license_name or not video_url:
+            continue
+        try:
+            with SESSION.get(video_url, timeout=(20, 90), stream=True) as response:
+                response.raise_for_status()
+                length = int(response.headers.get("content-length", "0") or 0)
+                if length and length > MAX_CLIP_BYTES:
+                    continue
+                path = WORK / f"source_clip_{index:02d}{ext or '.webm'}"
+                written = 0
+                with path.open("wb") as f:
+                    for chunk in response.iter_content(1024 * 1024):
+                        if not chunk:
+                            continue
+                        written += len(chunk)
+                        if written > MAX_CLIP_BYTES:
+                            raise ValueError("Video dosyası 120 MB sınırını aştı")
+                        f.write(chunk)
+            if path.stat().st_size < 20_000:
+                path.unlink(missing_ok=True)
+                continue
+            title = page.get("title", "Bilinmeyen dosya").replace("File:", "")
+            artist = clean_html(meta.get("Artist", {}).get("value", "Belirtilmemiş"))
+            credit = clean_html(meta.get("Credit", {}).get("value", ""))
+            if license_name.startswith("CC BY") and artist.lower() in ("", "belirtilmemiş", "unknown", "unknown author"):
+                path.unlink(missing_ok=True)
+                continue
+            file_page = "https://commons.wikimedia.org/wiki/" + quote(page.get("title", "").replace(" ", "_"))
+            return path, {
+                "title": title, "author": artist, "credit": credit,
+                "attribution": clean_html(meta.get("Attribution", {}).get("value", "")),
+                "description": clean_html(meta.get("ImageDescription", {}).get("value", "")),
+                "license": license_name, "file_page": file_page,
+                "source_url": info.get("descriptionurl", file_page), "media_type": "video"
+            }
+        except (requests.RequestException, OSError, ValueError):
+            continue
+    return None
 
 
-
-
-
-
-
-
+def make_scene_from_clip(clip_path, output_path, duration):
+    """Kaynak klibi dikey videoya kırp, süreye göre döngüle/kısalt ve normalize et."""
+    vf = (
+        f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+        f"crop={WIDTH}:{HEIGHT},fps={FPS},trim=duration={duration:.3f},"
+        f"setpts=PTS-STARTPTS,fade=t=in:st=0:d=0.22,"
+        f"fade=t=out:st={max(0, duration-0.28):.3f}:d=0.25,format=yuv420p"
+    )
+    run([
+        "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(clip_path),
+        "-vf", vf, "-t", f"{duration:.3f}", "-an", "-c:v", "libx264",
+        "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(output_path)
+    ])
 
 def verify_sources(sources):
     verified = []
-
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
-        ),
-        "Accept": "text/html,application/xhtml+xml,*/*"
-    }
-
     for item in sources or []:
         title = str(item.get("title", "")).strip()
         url = str(item.get("url", "")).strip()
-
         parsed = urlparse(url)
-
         if parsed.scheme != "https" or not parsed.netloc:
-            print(f"KAYNAK REDDEDİLDİ: Geçersiz URL: {url}")
             continue
-
-        for attempt in range(2):
-            try:
-                print(f"Kaynak kontrolü: {title or url}")
-
-                r = SESSION.get(
-                    url,
-                    headers=headers,
-                    timeout=(15, 35),
-                    stream=True,
-                    allow_redirects=True
-                )
-
-                status = r.status_code
-                content_type = r.headers.get(
-                    "content-type", ""
-                ).lower()
-                final_url = r.url
-
-                r.close()
-
-                if not 200 <= status < 400:
-                    print(f"RED: HTTP {status} - {url}")
-
-                    if status in (429, 500, 502, 503, 504) and attempt == 0:
-                        time.sleep(5)
-                        continue
-
-                    break
-
-                if not (
-                    "text/html" in content_type
-                    or "application/xhtml" in content_type
-                ):
-                    print(
-                        f"RED: Web sayfası değil. "
-                        f"Content-Type: {content_type} - {url}"
-                    )
-                    break
-
-                verified.append({
-                    "title": title or parsed.netloc,
-                    "url": final_url
-                })
-
-                print(f"DOĞRULANDI: {title or final_url}")
-                break
-
-            except requests.RequestException as exc:
-                print(f"BAĞLANTI HATASI: {url} - {exc}")
-
-                if attempt == 0:
-                    time.sleep(5)
-                else:
-                    print(f"KAYNAK ATLANDI: {url}")
-
-    print(
-        f"\nKaynak kontrolü tamamlandı: "
-        f"{len(verified)} kaynak doğrulandı."
-    )
-
+        try:
+            # GET kullanımı bazı sitelerde HEAD engelini aşar; içerik indirilmez.
+            r = SESSION.get(url, timeout=25, stream=True, allow_redirects=True)
+            ok = 200 <= r.status_code < 400
+            content_type = r.headers.get("content-type", "").lower()
+            r.close()
+            if ok and ("text/html" in content_type or "application/xhtml" in content_type or not content_type):
+                verified.append({"title": title or parsed.netloc, "url": r.url})
+        except requests.RequestException:
+            continue
     if len(verified) < 2:
         raise RuntimeError(
-            f"Yalnızca {len(verified)} kaynak doğrulandı. "
-            "En az 2 erişilebilir web sayfası gerekiyor."
+            "Gemini'nin verdiği kaynaklardan en az ikisi erişilebilir ve web sayfası olarak doğrulanamadı. "
+            "Yanlış kaynak göstermemek için video üretimi durduruldu."
         )
-
     return verified
-
 
 
 async def make_voice(text, output_path):
@@ -610,15 +334,30 @@ def media_duration(path):
     return float(value)
 
 
-def make_scene_video(image_path, audio_path, output_path, duration, number):
+def make_scene_video(image_path, audio_path, output_path, duration, number, camera="push-in"):
     frames = max(1, math.ceil(duration * FPS))
     fade_out_start = max(0, duration - 0.28)
-    # Dikey kadraj + yavaş Ken Burns zoom; her sahne siyaha kısa fade ile bağlanır.
+    # Gemini'nin sahne için seçtiği kamera hareketiyle yavaş Ken Burns.
+    camera = str(camera or "push-in").lower()
+    if camera == "pull-out":
+        zoom = "max(1.12-on/1500,1.0)"
+    elif camera == "pan-left":
+        zoom = "1.10"
+    elif camera == "pan-right":
+        zoom = "1.10"
+    else:
+        zoom = "min(1+on/1500,1.12)"
+    if camera == "pan-left":
+        xpos = "(iw-iw/zoom)*(1-on/900)"
+    elif camera == "pan-right":
+        xpos = "(iw-iw/zoom)*on/900"
+    else:
+        xpos = "iw/2-(iw/zoom/2)"
     vf = (
         f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
         f"crop={WIDTH}:{HEIGHT},"
-        f"zoompan=z='min(zoom+0.0007,1.12)':d=1:"
-        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"zoompan=z='{zoom}':d=1:"
+        f"x='{xpos}':y='ih/2-(ih/zoom/2)':"
         f"s={WIDTH}x{HEIGHT}:fps={FPS},"
         f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
         f"fade=t=in:st=0:d=0.22,"
@@ -642,16 +381,24 @@ def srt_time(seconds):
 
 
 def write_subtitles(scene_texts, durations, path):
+    """3-4 kelimelik altyazı parçalarını sahne süresine göre yaklaşık dağıt."""
     entries = []
     cursor = 0.0
     number = 1
     for text, duration in zip(scene_texts, durations):
-        # Altyazı sahne anlatımıyla aynı zaman aralığında görünür.
-        entries.append(
-            f"{number}\n{srt_time(cursor)} --> {srt_time(cursor + duration)}\n{text.strip()}\n"
-        )
+        words = text.strip().split()
+        groups = [" ".join(words[i:i + 4]) for i in range(0, len(words), 4)]
+        weights = [max(1, len(group.replace(" ", ""))) for group in groups]
+        total_weight = sum(weights) or 1
+        local = 0.0
+        for group, weight in zip(groups, weights):
+            span = duration * weight / total_weight
+            entries.append(
+                f"{number}\n{srt_time(cursor + local)} --> {srt_time(cursor + local + span)}\n{group}\n"
+            )
+            local += span
+            number += 1
         cursor += duration
-        number += 1
     path.write_text("\n".join(entries), encoding="utf-8")
 
 
@@ -673,8 +420,9 @@ def make_description(story, image_credits, verified_sources):
         lines.append(f"- {source['title']}: {source['url']}")
     lines += [
         "",
-        "Not: Görsel lisansları Wikimedia Commons dosya sayfasındaki lisans/metadata alanlarından kontrol edilmiştir.",
-        "Kaynak URL'lerinin erişilebilirliği üretim sırasında kontrol edilmiştir."
+        "Not: Görsel ve klip lisansları Wikimedia Commons dosya sayfasındaki lisans/metadata alanlarından kontrol edilmiştir.",
+        "Araştırma kaynaklarının URL erişimi kontrol edilmiştir; bu kontrol içeriklerin her iddiayı doğruladığı anlamına gelmez.",
+        "Altyazı zamanlaması kelime uzunluğuna göre yaklaşık dağıtılmıştır; gerçek kelime-zaman damgası değildir."
     ]
     return "\n".join(lines).strip() + "\n"
 
@@ -695,10 +443,8 @@ def main():
     sources = verify_sources(story.get("sources", []))
 
     scene_audios, scene_videos, credits, scene_texts, durations = [], [], [], [], []
-    print("3/6 Wikimedia Commons görselleri ve lisansları kontrol ediliyor...")
+    print("3/6 Önce lisanslı hareketli klipler, bulunamazsa fotoğraflar aranıyor...")
     for i, scene in enumerate(story["scenes"], 1):
-        image_path, credit = choose_commons_image(scene["image_query"], i)
-        credits.append(credit)
         audio_path = WORK / f"voice_{i:02d}.mp3"
         asyncio.run(make_voice(scene["narration"], audio_path))
         duration = media_duration(audio_path)
@@ -706,9 +452,21 @@ def main():
         scene_texts.append(scene["narration"])
         durations.append(duration)
         video_path = WORK / f"scene_{i:02d}.mp4"
-        make_scene_video(image_path, audio_path, video_path, duration, i)
+        clip_result = download_commons_video(scene.get("video_query") or scene["image_query"], i)
+        if clip_result:
+            clip_path, credit = clip_result
+            make_scene_from_clip(clip_path, video_path, duration)
+            clip_path.unlink(missing_ok=True)
+            credits.append(credit)
+            media_label = "hareketli klip"
+        else:
+            image_path, credit = choose_commons_image(scene["image_query"], i)
+            credit["media_type"] = "image"
+            credits.append(credit)
+            make_scene_video(image_path, audio_path, video_path, duration, i, scene.get("camera", "push-in"))
+            media_label = "fotoğraf yedeği"
         scene_videos.append(video_path)
-        print(f"   Sahne {i}: {credit['title']} [{credit['license']}] - {duration:.1f} sn")
+        print(f"   Sahne {i}: {credit['title']} [{credit['license']}] - {media_label} - {duration:.1f} sn")
 
     total = sum(durations)
     if not MIN_SECONDS <= total <= MAX_SECONDS:
@@ -748,7 +506,7 @@ def main():
         "subtitles=" + str(srt_path).replace("\\", "/").replace(":", r"\:")
         + ":force_style='FontName=DejaVu Sans,FontSize=18,PrimaryColour=&H00FFFFFF,"
           "OutlineColour=&H00101010,BorderStyle=1,Outline=3,Shadow=1,"
-          "Alignment=2,MarginV=150,Bold=1'"
+          "Alignment=2,MarginV=190,Bold=1'"
     )
     final_video = OUT / "video.mp4"
     run([
