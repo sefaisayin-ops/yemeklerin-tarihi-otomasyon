@@ -103,19 +103,59 @@ def _request_json(session, url, params, headers=None):
 
 
 def _search_queries(story):
-    title = str(story.get("title", "")).strip()
-    narration = " ".join(str(s.get("narration", "")) for s in story.get("scenes", []))
-    # Keep queries focused: title plus a short narration context, no invented topic.
-    words = re.findall(r"[\wÃ§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ'-]+", narration, flags=re.UNICODE)
-    context = " ".join(words[:12])
-    queries = [title, f"{title} {context}".strip()]
-    result, seen = [], set()
-    for query in queries:
-        query = re.sub(r"\s+", " ", query).strip()
-        if query and query.lower() not in seen:
-            seen.add(query.lower())
-            result.append(query)
-    return result[:MAX_SEARCH_QUERIES]
+    """Use the actual subject/title; concatenating arbitrary narration words creates noisy results."""
+    title = re.sub(r"\s+", " ", str(story.get("title", "")).strip())
+    return [title] if title else []
+
+
+_TOPIC_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "into", "was", "were",
+    "history", "story", "world", "food", "foods", "yemek", "yemekler", "tarih",
+    "tarihi", "dÃ¼nya", "dÃ¼nyaya", "nasÄ±l", "neden", "gerÃ§ek", "gizem", "bir", "ile",
+    "olan", "olarak", "kadar", "sonra", "Ã¶nce", "Ã§ok", "daha", "the", "and",
+}
+_TOPIC_ALIASES = {
+    "vanilya": {"vanilla"}, "vanilla": {"vanilya"},
+    "kahve": {"coffee"}, "coffee": {"kahve"},
+    "Ã§ikolata": {"chocolate"}, "chocolate": {"Ã§ikolata"},
+    "domates": {"tomato", "tomatoes"}, "tomato": {"domates"},
+    "patates": {"potato", "potatoes"}, "potato": {"patates"},
+    "pirinÃ§": {"rice"}, "rice": {"pirinÃ§"},
+    "makarna": {"pasta"}, "pasta": {"makarna"},
+    "pizza": {"pizza"}, "Ã§ay": {"tea"}, "tea": {"Ã§ay"},
+}
+
+
+def _topic_terms(story):
+    raw = " ".join([str(story.get("title", ""))] + [str(x.get("narration", "")) for x in story.get("scenes", [])])
+    words = re.findall(r"[a-zA-ZÃ-Å¾0-9Ã§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ]+", raw.casefold())
+    terms = {w for w in words if len(w) >= 5 and w not in _TOPIC_STOPWORDS}
+    expanded = set(terms)
+    for term in tuple(terms):
+        expanded.update(_TOPIC_ALIASES.get(term, ()))
+        # Turkish suffixes (e.g. vanilyanÄ±n) retain a useful six-character stem.
+        if len(term) >= 6:
+            stem = term[:6]
+            expanded.add(stem)
+            for alias_key, aliases in _TOPIC_ALIASES.items():
+                if alias_key.startswith(stem) or stem.startswith(alias_key[:6]):
+                    expanded.update(aliases)
+    return expanded
+
+
+def _candidate_is_relevant(item, story_terms):
+    """Reject clearly unrelated search hits before spending fetch/verification calls."""
+    if not story_terms:
+        return True
+    title = str(item.get("title", "")).casefold()
+    title_words = set(re.findall(r"[a-zA-ZÃ-Å¾0-9Ã§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ]+", title))
+    # Exact and Turkish suffix-tolerant prefix matches. One distinctive subject term is enough.
+    for term in story_terms:
+        if term in title_words:
+            return True
+        if len(term) >= 6 and any(word.startswith(term[:6]) or term.startswith(word[:6]) for word in title_words if len(word) >= 6):
+            return True
+    return False
 
 
 def discover_academic_sources(topic, session=None, mailto=""):
@@ -307,21 +347,57 @@ def _source_base_score(source, text):
     return min(50, score)
 
 
+def _split_narration_sentences(story):
+    rows = []
+    for scene_index, scene in enumerate(story.get("scenes", []) or []):
+        narration = str(scene.get("narration", "") or "").strip()
+        sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", narration) if x.strip()]
+        for sentence_index, sentence in enumerate(sentences):
+            rows.append({
+                "sentence_id": f"S{len(rows) + 1}",
+                "scene_index": scene_index,
+                "sentence_index": sentence_index,
+                "sentence": sentence,
+            })
+    return rows
+
+
+def _normal_text(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
 def _extract_claims(story, gemini_json):
-    narration = "\n".join(str(s.get("narration", "")) for s in story.get("scenes", []))
-    prompt = f"""AÅaÄÄ±daki TÃ¼rkÃ§e yemek tarihi anlatÄ±mÄ±ndaki somut, tarihsel olarak sÄ±nanabilir iddialarÄ± Ã§Ä±kar. Birden fazla ayrÄ± olgu varsa ayrÄ± iddia yap. Yorum ve retorik sorularÄ± iddia sayma. En fazla 8 iddia. Ä°ddialarÄ± senaryodaki anlamÄ± deÄiÅtirmeden yaz. JSON: {{\"claims\":[{{\"id\":\"C1\",\"claim\":\"...\",\"importance\":\"high|medium|low\"}}]}}
-ANLATIM:\n{narration}"""
+    sentence_rows = _split_narration_sentences(story)
+    if not sentence_rows:
+        raise RuntimeError("Senaryoda doÄrulanabilir anlatÄ±m cÃ¼mlesi bulunamadÄ±.")
+    prompt = f"""AÅaÄÄ±daki numaralÄ± TÃ¼rkÃ§e anlatÄ±m cÃ¼mlelerindeki somut, tarihsel olarak sÄ±nanabilir iddialarÄ± Ã§Ä±kar.
+Her iddia iÃ§in iddianÄ±n bulunduÄu cÃ¼mlenin sentence_id deÄerini aynen ver. Bir cÃ¼mlede birden fazla ayrÄ± olgu varsa ayrÄ± iddialar oluÅtur; aynÄ± cÃ¼mle iÃ§in aynÄ± sentence_id kullan.
+YalnÄ±zca listelenen cÃ¼mlelerde gerÃ§ekten anlatÄ±lan olgularÄ± yaz; yeni bilgi ekleme. Yorum ve retorik sorularÄ± iddia sayma. En fazla 12 iddia.
+YalnÄ±zca JSON: {{"claims":[{{"sentence_id":"S1","claim":"...","importance":"high|medium|low"}}]}}
+CÃMLELER:
+{json.dumps(sentence_rows, ensure_ascii=False)}"""
     result = gemini_json(prompt)
     claims = result.get("claims", []) if isinstance(result, dict) else []
+    sentence_map = {row["sentence_id"]: row for row in sentence_rows}
     cleaned = []
-    for item in claims[:8]:
+    for item in claims[:12]:
         if not isinstance(item, dict):
             continue
         claim = str(item.get("claim", "")).strip()
-        if claim:
-            cleaned.append({"id": f"C{len(cleaned)+1}", "claim": claim, "importance": item.get("importance", "medium")})
+        source = sentence_map.get(str(item.get("sentence_id", "")).strip())
+        if not claim or not source:
+            continue
+        cleaned.append({
+            "id": f"C{len(cleaned)+1}",
+            "claim": claim,
+            "importance": item.get("importance", "medium") if item.get("importance") in ("high", "medium", "low") else "medium",
+            "sentence_id": source["sentence_id"],
+            "source_scene_index": source["scene_index"],
+            "source_sentence_index": source["sentence_index"],
+            "source_sentence": source["sentence"],
+        })
     if not cleaned:
-        raise RuntimeError("Senaryodan doÄrulanabilir tarihÃ® iddia Ã§Ä±karÄ±lamadÄ±.")
+        raise RuntimeError("Gemini iddialarÄ± orijinal anlatÄ±m cÃ¼mleleriyle eÅleÅtiremedi; doÄrulama durduruldu.")
     return cleaned
 
 
@@ -449,69 +525,42 @@ def _score_sources(sources, assessments):
 
 
 
-def _claim_word_set(value):
-    """Tokenize Turkish/English claim text for conservative scene matching."""
-    words = re.findall(r"[a-zA-ZÃ-Å¾0-9]+", str(value or "").casefold())
-    stop = {
-        "ve", "veya", "ile", "bir", "bu", "Åu", "o", "da", "de", "ki",
-        "iÃ§in", "olarak", "ise", "olan", "oldu", "olmuÅtur", "the", "a",
-        "an", "of", "in", "on", "to", "from", "was", "were", "is", "are",
-    }
-    return {w for w in words if len(w) > 2 and w not in stop}
-
-
 def _local_remove_unsupported_claims(story, claim_report):
-    """Remove narration sentences tied to failed claims; never invent replacement facts."""
+    """Remove only the exact source sentence attached during claim extraction."""
     revised = json.loads(json.dumps(story, ensure_ascii=False))
     failed = [c for c in claim_report if not c.get("passed")]
     if not failed:
         return revised, []
 
-    scenes = revised.get("scenes")
-    if not isinstance(scenes, list):
-        raise RuntimeError("Yerel gÃ¼venli dÃ¼zeltme: sahne listesi bulunamadÄ±.")
-
-    sentence_rows = []
-    for scene_index, scene in enumerate(scenes):
-        narration = str(scene.get("narration", "") or "").strip()
-        # Keep sentence boundaries; each candidate is removed whole, never paraphrased.
-        sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", narration) if x.strip()]
-        for sentence_index, sentence in enumerate(sentences):
-            sentence_rows.append((scene_index, sentence_index, sentence, _claim_word_set(sentence)))
-
     remove_map = {}
     removed_claims = []
     for claim in failed:
-        claim_words = _claim_word_set(claim.get("claim", ""))
-        if len(claim_words) < 2:
-            raise RuntimeError(
-                "Yerel gÃ¼venli dÃ¼zeltme iddiayÄ± gÃ¼venilir biÃ§imde eÅleÅtiremedi; video durduruldu."
-            )
-        best = None
-        for scene_index, sentence_index, sentence, sentence_words in sentence_rows:
-            if not sentence_words:
-                continue
-            coverage = len(claim_words & sentence_words) / len(claim_words)
-            # Exact/near-exact wording or strong token coverage is required.
-            if best is None or coverage > best[0]:
-                best = (coverage, scene_index, sentence_index, sentence)
-        if best is None or best[0] < 0.45:
-            raise RuntimeError(
-                "Yerel gÃ¼venli dÃ¼zeltme desteklenmeyen iddiayÄ± anlatÄ±mdan gÃ¼venle ayÄ±ramadÄ±; "
-                "doÄrulanmamÄ±Å iÃ§erik yayÄ±mlanmamasÄ± iÃ§in video durduruldu."
-            )
-        _, scene_index, sentence_index, sentence = best
+        try:
+            scene_index = int(claim["source_scene_index"])
+            sentence_index = int(claim["source_sentence_index"])
+            expected_sentence = str(claim["source_sentence"]).strip()
+            sentence_id = str(claim["sentence_id"])
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError("Desteklenmeyen iddia iÃ§in gÃ¼venilir cÃ¼mle konumu bulunamadÄ±; video durduruldu.")
+
+        scenes = revised.get("scenes", [])
+        if scene_index < 0 or scene_index >= len(scenes):
+            raise RuntimeError("Desteklenmeyen iddianÄ±n sahne konumu geÃ§ersiz; video durduruldu.")
+        sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", str(scenes[scene_index].get("narration", "")).strip()) if x.strip()]
+        if sentence_index < 0 or sentence_index >= len(sentences) or _normal_text(sentences[sentence_index]) != _normal_text(expected_sentence):
+            raise RuntimeError("Ä°ddia ile orijinal anlatÄ±m cÃ¼mlesi birebir eÅleÅmedi; video durduruldu.")
+
         remove_map.setdefault(scene_index, set()).add(sentence_index)
         removed_claims.append({
             "claim": claim.get("claim", ""),
-            "removed_sentence": sentence,
-            "reason": "Gemini dÃ¼zeltmesi kullanÄ±lamadÄ±ÄÄ± iÃ§in desteklenmeyen iddiayÄ± iÃ§eren cÃ¼mle Ã§Ä±karÄ±ldÄ±.",
+            "sentence_id": sentence_id,
+            "removed_sentence": sentences[sentence_index],
+            "reason": "DoÄrulanmayan iddiaya baÄlÄ± orijinal cÃ¼mle, konum bilgisiyle tamamen Ã§Ä±karÄ±ldÄ±.",
         })
 
     kept_scenes = []
-    for scene_index, scene in enumerate(scenes):
-        narration = str(scene.get("narration", "") or "").strip()
-        sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", narration) if x.strip()]
+    for scene_index, scene in enumerate(revised.get("scenes", [])):
+        sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", str(scene.get("narration", "")).strip()) if x.strip()]
         removed_indices = remove_map.get(scene_index, set())
         kept = [sentence for idx, sentence in enumerate(sentences) if idx not in removed_indices]
         new_narration = " ".join(kept).strip()
@@ -545,6 +594,10 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
     candidates.extend(discover_academic_sources(queries, session, mailto))
     candidates.extend(discover_internet_archive_sources(queries, session))
     candidates.extend(discover_europeana_sources(queries, session, europeana_key))
+    story_terms = _topic_terms(story)
+    before_filter = len(candidates)
+    candidates = [item for item in candidates if _candidate_is_relevant(item, story_terms)]
+    print(f"Konu alaka filtresi: {before_filter} adaydan {len(candidates)} ilgili baÅlÄ±k kaldÄ±.")
     candidates = _diverse_candidates(candidates, MAX_CANDIDATES)
 
     fetched = []
@@ -643,7 +696,7 @@ MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
     } for s in fetched]
     verified.sort(key=lambda x: x["score"], reverse=True)
     report = {
-        "method": "Gemini source candidates + OpenAlex + Crossref + Internet Archive + optional Europeana; fetched page-text; exact-quote-checked claim/source assessment",
+        "method": "Title-focused source discovery with relevance filtering; fetched page-text; exact-quote-checked claim/source assessment; claims retain exact original scene/sentence locations for safe removal",
         "score_note": "0-100 heuristic: institutional reputation 25, direct claim support 30, primary-source signal 20, author/publication metadata 10, independent corroboration 15; counter-evidence is penalized. Not a scientific truth probability.",
         "threshold": "High-importance claims require three independent supporting domains; other claims require two. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
         "claims": claim_report,
