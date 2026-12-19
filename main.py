@@ -17,7 +17,6 @@ from urllib.parse import urlparse
 
 import requests
 import edge_tts
-# Keep this file paired with research.py from the same release.
 from research import research_and_verify
 
 ROOT = Path(__file__).resolve().parent
@@ -626,6 +625,33 @@ def main():
         os.getenv("EUROPEANA_API_KEY", "").strip(),
     )
     (OUT / "research_report.json").write_text(json.dumps(research_report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Araştırma sonrası son senaryo kontrolü.
+    scenes = story.get("scenes") if isinstance(story, dict) else None
+    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 9:
+        raise RuntimeError(
+            f"Araştırma sonrasında geçerli sahne sayısı 5-9 aralığında değil: "
+            f"{len(scenes) if isinstance(scenes, list) else 0}"
+        )
+
+    for index, scene in enumerate(scenes, 1):
+        if not isinstance(scene, dict):
+            raise RuntimeError(f"{index}. sahne geçerli bir nesne değil.")
+        narration = str(scene.get("narration", "")).strip()
+        image_query = str(scene.get("image_query", "")).strip()
+        if not narration:
+            raise RuntimeError(f"{index}. sahnenin anlatımı boş.")
+        if not image_query:
+            raise RuntimeError(f"{index}. sahnenin image_query alanı boş.")
+        scene.setdefault("video_query", image_query)
+        scene.setdefault("camera", "push-in")
+
+    if not isinstance(sources, list) or len(sources) < 2:
+        raise RuntimeError(
+            "Doğrulanmış en az iki kaynak bulunmadığı için video üretimi durduruldu."
+        )
+
+    print(f"Son kontrol başarılı: {len(scenes)} sahne, {len(sources)} doğrulanmış kaynak.")
 
     scene_audios, scene_videos, credits, scene_texts, durations = [], [], [], [], []
     print("3/7 Ses ve sahne medyaları hazırlanıyor...")
