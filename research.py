@@ -448,6 +448,87 @@ def _score_sources(sources, assessments):
         source["primary_source_signal"] = primary_signal
 
 
+
+def _claim_word_set(value):
+    """Tokenize Turkish/English claim text for conservative scene matching."""
+    words = re.findall(r"[a-zA-ZÃ-Å¾0-9]+", str(value or "").casefold())
+    stop = {
+        "ve", "veya", "ile", "bir", "bu", "Åu", "o", "da", "de", "ki",
+        "iÃ§in", "olarak", "ise", "olan", "oldu", "olmuÅtur", "the", "a",
+        "an", "of", "in", "on", "to", "from", "was", "were", "is", "are",
+    }
+    return {w for w in words if len(w) > 2 and w not in stop}
+
+
+def _local_remove_unsupported_claims(story, claim_report):
+    """Remove narration sentences tied to failed claims; never invent replacement facts."""
+    revised = json.loads(json.dumps(story, ensure_ascii=False))
+    failed = [c for c in claim_report if not c.get("passed")]
+    if not failed:
+        return revised, []
+
+    scenes = revised.get("scenes")
+    if not isinstance(scenes, list):
+        raise RuntimeError("Yerel gÃ¼venli dÃ¼zeltme: sahne listesi bulunamadÄ±.")
+
+    sentence_rows = []
+    for scene_index, scene in enumerate(scenes):
+        narration = str(scene.get("narration", "") or "").strip()
+        # Keep sentence boundaries; each candidate is removed whole, never paraphrased.
+        sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", narration) if x.strip()]
+        for sentence_index, sentence in enumerate(sentences):
+            sentence_rows.append((scene_index, sentence_index, sentence, _claim_word_set(sentence)))
+
+    remove_map = {}
+    removed_claims = []
+    for claim in failed:
+        claim_words = _claim_word_set(claim.get("claim", ""))
+        if len(claim_words) < 2:
+            raise RuntimeError(
+                "Yerel gÃ¼venli dÃ¼zeltme iddiayÄ± gÃ¼venilir biÃ§imde eÅleÅtiremedi; video durduruldu."
+            )
+        best = None
+        for scene_index, sentence_index, sentence, sentence_words in sentence_rows:
+            if not sentence_words:
+                continue
+            coverage = len(claim_words & sentence_words) / len(claim_words)
+            # Exact/near-exact wording or strong token coverage is required.
+            if best is None or coverage > best[0]:
+                best = (coverage, scene_index, sentence_index, sentence)
+        if best is None or best[0] < 0.45:
+            raise RuntimeError(
+                "Yerel gÃ¼venli dÃ¼zeltme desteklenmeyen iddiayÄ± anlatÄ±mdan gÃ¼venle ayÄ±ramadÄ±; "
+                "doÄrulanmamÄ±Å iÃ§erik yayÄ±mlanmamasÄ± iÃ§in video durduruldu."
+            )
+        _, scene_index, sentence_index, sentence = best
+        remove_map.setdefault(scene_index, set()).add(sentence_index)
+        removed_claims.append({
+            "claim": claim.get("claim", ""),
+            "removed_sentence": sentence,
+            "reason": "Gemini dÃ¼zeltmesi kullanÄ±lamadÄ±ÄÄ± iÃ§in desteklenmeyen iddiayÄ± iÃ§eren cÃ¼mle Ã§Ä±karÄ±ldÄ±.",
+        })
+
+    kept_scenes = []
+    for scene_index, scene in enumerate(scenes):
+        narration = str(scene.get("narration", "") or "").strip()
+        sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", narration) if x.strip()]
+        removed_indices = remove_map.get(scene_index, set())
+        kept = [sentence for idx, sentence in enumerate(sentences) if idx not in removed_indices]
+        new_narration = " ".join(kept).strip()
+        if new_narration:
+            scene["narration"] = new_narration
+            scene.setdefault("video_query", scene.get("image_query", ""))
+            scene.setdefault("camera", "push-in")
+            kept_scenes.append(scene)
+
+    if not 5 <= len(kept_scenes) <= 9:
+        raise RuntimeError(
+            f"GÃ¼venli yerel dÃ¼zeltme sonrasÄ±nda {len(kept_scenes)} sahne kaldÄ±; "
+            "en az 5 sahne gerektiÄinden video durduruldu."
+        )
+    revised["scenes"] = kept_scenes
+    return revised, removed_claims
+
 def research_and_verify(story, gemini_json, session=None, mailto="", europeana_key=""):
     """Discover sources, retrieve evidence, map claims, score, and boundedly rewrite once."""
     session = session or requests.Session()
@@ -489,30 +570,69 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
     claim_report = _claim_results(claims, fetched, assessments)
     _score_sources(fetched, assessments)
 
+    removed_claims = []
+    rewrite_method = "not_needed"
+
     if any(not c["passed"] for c in claim_report):
-        print("Desteklenmeyen/Ã§eliÅkili iddialar iÃ§in tek seferlik senaryo dÃ¼zeltmesi yapÄ±lÄ±yor...")
+        print("Desteklenmeyen/Ã§eliÅkili iddialar iÃ§in senaryo dÃ¼zeltmesi deneniyor...")
         rewrite_prompt = f"""Senaryoyu aÅaÄÄ±daki doÄrulama raporuna gÃ¶re dÃ¼zelt. YalnÄ±zca kaynak alÄ±ntÄ±larÄ±yla desteklenen olgularÄ± koru. passed=false olan iddialarÄ±, rapordaki kanÄ±tlarÄ±n desteklediÄi daha temkinli ifadeye Ã§evir veya tamamen Ã§Ä±kar. Yeni tarih, kiÅi, sayÄ±, alÄ±ntÄ± ya da olay ekleme. passed=true olan iddialarÄ± koru. 6-8 sahne ve toplam 75-95 TÃ¼rkÃ§e kelime hedefle. Kaynak listesini aÅaÄÄ±daki incelenmiÅ kaynaklarla sÄ±nÄ±rla. Her sahne narration,video_query,image_query,camera alanlarÄ±nÄ± iÃ§ersin. YalnÄ±zca JSON: title,description,scenes,sources.
 RAPOR:\n{json.dumps(claim_report, ensure_ascii=False)}
 Ä°NCELENMÄ°Å KAYNAKLAR:\n{json.dumps([{k:s.get(k) for k in ('title','url','score')} for s in fetched], ensure_ascii=False)}
 MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
-        revised = gemini_json(rewrite_prompt)
-        scenes = revised.get("scenes") if isinstance(revised, dict) else None
-        if not isinstance(scenes, list) or not 5 <= len(scenes) <= 9:
-            raise RuntimeError("AraÅtÄ±rma sonrasÄ± senaryo geÃ§erli biÃ§imde yeniden Ã¼retilemedi.")
-        for i, scene in enumerate(scenes, 1):
-            if not isinstance(scene, dict) or not scene.get("narration") or not scene.get("image_query"):
-                raise RuntimeError(f"DÃ¼zeltilen senaryonun {i}. sahnesi eksik.")
-            scene.setdefault("video_query", scene["image_query"])
-            scene.setdefault("camera", "push-in")
-        story.clear()
-        story.update(revised)
-        claims = _extract_claims(story, gemini_json)
-        assessments = _evaluate_claims(claims, fetched, gemini_json)
-        claim_report = _claim_results(claims, fetched, assessments)
-        _score_sources(fetched, assessments)
-        if any(not c["passed"] for c in claim_report):
-            bad = [c["claim"] for c in claim_report if not c["passed"]]
-            raise RuntimeError("DÃ¼zeltme sonrasÄ± da yeterince desteklenmeyen iddialar var: " + "; ".join(bad))
+
+        original_story = json.loads(json.dumps(story, ensure_ascii=False))
+        revised = None
+        rewrite_error = None
+        try:
+            candidate = gemini_json(rewrite_prompt)
+            candidate_scenes = candidate.get("scenes") if isinstance(candidate, dict) else None
+            if isinstance(candidate_scenes, list) and 5 <= len(candidate_scenes) <= 9:
+                valid = True
+                for scene in candidate_scenes:
+                    if not isinstance(scene, dict) or not scene.get("narration") or not scene.get("image_query"):
+                        valid = False
+                        break
+                    scene.setdefault("video_query", scene["image_query"])
+                    scene.setdefault("camera", "push-in")
+                if valid:
+                    revised = candidate
+                else:
+                    rewrite_error = "Gemini dÃ¼zeltmesinde zorunlu sahne alanlarÄ± eksik."
+            else:
+                rewrite_error = "Gemini dÃ¼zeltmesinde 5-9 arasÄ± geÃ§erli scenes listesi yok."
+        except Exception as exc:
+            rewrite_error = str(exc)
+            print(f"Gemini ile dÃ¼zeltme yapÄ±lamadÄ±: {exc}")
+
+        if revised is not None:
+            # Keep the second verification pass. If quota blocks it, revert to
+            # the original and use the deterministic removal fallback below.
+            try:
+                revised_claims = _extract_claims(revised, gemini_json)
+                revised_assessments = _evaluate_claims(revised_claims, fetched, gemini_json)
+                revised_report = _claim_results(revised_claims, fetched, revised_assessments)
+                _score_sources(fetched, revised_assessments)
+                if any(not c["passed"] for c in revised_report):
+                    raise RuntimeError("Gemini dÃ¼zeltmesinden sonra da desteklenmeyen iddialar kaldÄ±.")
+                story = revised
+                claims = revised_claims
+                assessments = revised_assessments
+                claim_report = revised_report
+                rewrite_method = "gemini_rewrite_and_reverified"
+            except Exception as exc:
+                rewrite_error = f"Gemini dÃ¼zeltmesi yeniden doÄrulanamadÄ±: {exc}"
+                print(rewrite_error)
+                revised = None
+
+        if revised is None:
+            print("GÃ¼venli yerel dÃ¼zeltme: doÄrulanmamÄ±Å iddialarÄ± iÃ§eren cÃ¼mleler Ã§Ä±karÄ±lÄ±yor...")
+            story, removed_claims = _local_remove_unsupported_claims(original_story, claim_report)
+            rewrite_method = "local_removal_no_new_facts"
+            for item in claim_report:
+                if not item.get("passed"):
+                    item["removed_from_script"] = True
+            if rewrite_error:
+                print(f"Yerel dÃ¼zeltmeye geÃ§iÅ nedeni: {rewrite_error}")
 
     verified = [{
         "title": s["title"], "url": s["url"], "score": s["score"],
@@ -527,6 +647,8 @@ MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
         "score_note": "0-100 heuristic: institutional reputation 25, direct claim support 30, primary-source signal 20, author/publication metadata 10, independent corroboration 15; counter-evidence is penalized. Not a scientific truth probability.",
         "threshold": "High-importance claims require three independent supporting domains; other claims require two. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
         "claims": claim_report,
+        "rewrite_method": rewrite_method,
+        "removed_unsupported_claims": removed_claims,
         "sources": verified,
         "limitations": [
             "Google Scholar is not scraped. Search-engine results are not treated as evidence.",
