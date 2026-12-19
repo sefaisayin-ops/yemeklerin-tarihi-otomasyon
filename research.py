@@ -109,31 +109,42 @@ def _search_queries(story):
 
 
 _TOPIC_STOPWORDS = {
-    "the", "and", "for", "with", "from", "that", "this", "into", "was", "were",
-    "history", "story", "world", "food", "foods", "yemek", "yemekler", "tarih",
-    "tarihi", "dÃ¼nya", "dÃ¼nyaya", "nasÄ±l", "neden", "gerÃ§ek", "gizem", "bir", "ile",
-    "olan", "olarak", "kadar", "sonra", "Ã¶nce", "Ã§ok", "daha", "the", "and",
+    "the", "and", "for", "with", "from", "that", "this", "into",
+    "was", "were", "history", "story", "world", "food", "foods",
+    "yemek", "yemekler", "tarih", "tarihi", "dÃ¼nya", "dÃ¼nyaya",
+    "nasÄ±l", "neden", "gerÃ§ek", "gizem", "bir", "ile", "olan",
+    "olarak", "kadar", "sonra", "Ã¶nce", "Ã§ok", "daha",
 }
+
 _TOPIC_ALIASES = {
-    "vanilya": {"vanilla"}, "vanilla": {"vanilya"},
-    "kahve": {"coffee"}, "coffee": {"kahve"},
-    "Ã§ikolata": {"chocolate"}, "chocolate": {"Ã§ikolata"},
-    "domates": {"tomato", "tomatoes"}, "tomato": {"domates"},
-    "patates": {"potato", "potatoes"}, "potato": {"patates"},
-    "pirinÃ§": {"rice"}, "rice": {"pirinÃ§"},
-    "makarna": {"pasta"}, "pasta": {"makarna"},
-    "pizza": {"pizza"}, "Ã§ay": {"tea"}, "tea": {"Ã§ay"},
+    "vanilya": ("vanilla",), "vanilla": ("vanilya",),
+    "kahve": ("coffee",), "coffee": ("kahve",),
+    "Ã§ikolata": ("chocolate",), "chocolate": ("Ã§ikolata",),
+    "domates": ("tomato", "tomatoes"), "tomato": ("domates",),
+    "patates": ("potato", "potatoes"), "potato": ("patates",),
+    "pirinÃ§": ("rice",), "rice": ("pirinÃ§",),
+    "makarna": ("pasta",), "pasta": ("makarna",),
+    "Ã§ay": ("tea",), "tea": ("Ã§ay",),
+    "dondurma": ("ice cream",), "dondurmanÄ±n": ("ice cream",),
+    "ice cream": ("dondurma",),
+    "zeytinyaÄÄ±": ("olive oil",), "olive oil": ("zeytinyaÄÄ±",),
+    "ekmek": ("bread",), "bread": ("ekmek",),
+    "yoÄurt": ("yogurt", "yoghurt"), "yogurt": ("yoÄurt",),
+    "yoghurt": ("yoÄurt",),
 }
 
 
 def _topic_terms(story):
-    raw = " ".join([str(story.get("title", ""))] + [str(x.get("narration", "")) for x in story.get("scenes", [])])
-    words = re.findall(r"[a-zA-ZÃ-Å¾0-9Ã§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ]+", raw.casefold())
-    terms = {w for w in words if len(w) >= 5 and w not in _TOPIC_STOPWORDS}
+    """Konu kelimelerini yalnÄ±zca baÅlÄ±ktan Ã§Ä±kar."""
+    title = str(story.get("title", "")).casefold()
+    words = re.findall(r"[a-zA-ZÃ-Å¾0-9Ã§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ]+", title)
+    terms = {
+        word for word in words
+        if len(word) >= 4 and word not in _TOPIC_STOPWORDS
+    }
     expanded = set(terms)
     for term in tuple(terms):
         expanded.update(_TOPIC_ALIASES.get(term, ()))
-        # Turkish suffixes (e.g. vanilyanÄ±n) retain a useful six-character stem.
         if len(term) >= 6:
             stem = term[:6]
             expanded.add(stem)
@@ -143,19 +154,37 @@ def _topic_terms(story):
     return expanded
 
 
-def _candidate_is_relevant(item, story_terms):
-    """Reject clearly unrelated search hits before spending fetch/verification calls."""
-    if not story_terms:
-        return True
-    title = str(item.get("title", "")).casefold()
-    title_words = set(re.findall(r"[a-zA-ZÃ-Å¾0-9Ã§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ]+", title))
-    # Exact and Turkish suffix-tolerant prefix matches. One distinctive subject term is enough.
-    for term in story_terms:
-        if term in title_words:
+def _term_matches_text(term, text):
+    """Bir kelimeyi veya Ã§ok kelimeli konu ifadesini metinde arar."""
+    text = str(text or "").casefold()
+    term = str(term or "").casefold().strip()
+    if not term:
+        return False
+    if " " in term:
+        return term in text
+    words = re.findall(r"[a-zA-ZÃ-Å¾0-9Ã§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ]+", text)
+    for word in words:
+        if word == term:
             return True
-        if len(term) >= 6 and any(word.startswith(term[:6]) or term.startswith(word[:6]) for word in title_words if len(word) >= 6):
-            return True
+        if len(term) >= 6 and len(word) >= 6:
+            if word.startswith(term[:6]) or term.startswith(word[:6]):
+                return True
     return False
+
+
+def _candidate_is_relevant(item, story_terms):
+    """Aday baÅlÄ±ÄÄ± gerÃ§ek video konusuyla iliÅkili olmalÄ±."""
+    if not story_terms:
+        return False
+    title = str(item.get("title", ""))
+    return any(_term_matches_text(term, title) for term in story_terms)
+
+
+def _page_is_relevant(text, story_terms):
+    """Sayfa gÃ¶vdesinde de konuya dair ifade bulunmasÄ±nÄ± zorunlu tut."""
+    if not story_terms:
+        return False
+    return any(_term_matches_text(term, text) for term in story_terms)
 
 
 def discover_academic_sources(topic, session=None, mailto=""):
@@ -604,6 +633,9 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
     for item in candidates:
         try:
             final_url, text = fetch_page_text(item["url"], session)
+            if not _page_is_relevant(text, story_terms):
+                print(f"Konu dÄ±ÅÄ± sayfa elendi: {item['title'][:90]}")
+                continue
             # Redirect duplicates are removed after resolving final URLs.
             if any(_registrable_domain(x["url"]) == _registrable_domain(final_url) and x["url"] == final_url for x in fetched):
                 continue
