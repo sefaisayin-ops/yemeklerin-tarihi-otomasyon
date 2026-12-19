@@ -91,17 +91,53 @@ def list_available_models():
 
 def get_model_candidates():
     global _MODEL_CANDIDATES_CACHE
+
     if _MODEL_CANDIDATES_CACHE is not None:
         return list(_MODEL_CANDIDATES_CACHE)
 
     preferred = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip()
-    extras = [x.strip() for x in os.getenv("GEMINI_FALLBACK_MODELS", "").split(",") if x.strip()]
-    # Lite modeli, kullanıcı secret tanımlamasa da son güvenli yedektir.
-    # API listesindeki modeller yalnızca generateContent destekliyorsa eklenir.
-    available = [m for m in list_available_models() if "flash" in m.lower()][:5]
-    candidates = ([preferred] if preferred else []) + extras + GEMINI_DEFAULT_FALLBACKS + available
-    _MODEL_CANDIDATES_CACHE = list(dict.fromkeys(x for x in candidates if x))
-    return list(_MODEL_CANDIDATES_CACHE)
+
+    extras = [
+        x.strip()
+        for x in os.getenv("GEMINI_FALLBACK_MODELS", "").split(",")
+        if x.strip()
+    ]
+
+    # Görsel üretim modellerini ve eski modelleri engelle.
+    blocked = (
+        "image",
+        "embedding",
+        "aqa",
+        "tts",
+        "2.5",
+    )
+
+    candidates = (
+        [preferred]
+        + extras
+        + GEMINI_DEFAULT_FALLBACKS
+    )
+
+    clean = []
+
+    for model in candidates:
+        model = model.strip()
+
+        if not model:
+            continue
+
+        if any(word in model.lower() for word in blocked):
+            print(f"Uygun olmayan Gemini yedeği atlandı: {model}")
+            continue
+
+        if model not in clean:
+            clean.append(model)
+
+    _MODEL_CANDIDATES_CACHE = clean
+
+    print("Gemini model sırası: " + " -> ".join(clean))
+
+    return list(clean)
 
 
 def extract_json(value):
