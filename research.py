@@ -109,11 +109,22 @@ def _search_queries(story):
 
 
 _TOPIC_STOPWORDS = {
+    # İngilizce genel kelimeler
     "the", "and", "for", "with", "from", "that", "this", "into",
-    "was", "were", "history", "story", "world", "food", "foods",
-    "yemek", "yemekler", "tarih", "tarihi", "dÃ¼nya", "dÃ¼nyaya",
-    "nasÄ±l", "neden", "gerÃ§ek", "gizem", "bir", "ile", "olan",
-    "olarak", "kadar", "sonra", "Ã¶nce", "Ã§ok", "daha",
+    "was", "were", "history", "histories", "historical",
+    "story", "world", "food", "foods", "origin", "origins",
+    "ancient", "antique", "development", "evolution",
+    "discovery", "introduction", "overview", "culture",
+
+    # Türkçe genel kelimeler
+    "yemek", "yemekler", "tarih", "tarihi", "tarihsel",
+    "tarihçe", "dünya", "dünyaya", "nasıl", "neden",
+    "gerçek", "gizem", "bir", "ile", "olan", "olarak",
+    "kadar", "sonra", "önce", "çok", "daha",
+    "köken", "kökeni", "kökenler", "kökenleri",
+    "gelişim", "gelişimi", "keşif", "keşfi",
+    "antik", "çağ", "çağlar", "kültür", "kültürü",
+    "yolculuk", "serüven", "hikaye", "hikâye",
 }
 
 _TOPIC_ALIASES = {
