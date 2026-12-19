@@ -57,6 +57,8 @@ jobs:
           EUROPEANA_API_KEY: ${{ secrets.EUROPEANA_API_KEY }}
           RESEARCH_EMAIL: ${{ vars.RESEARCH_EMAIL }}
           PYTHONUNBUFFERED: "1"
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: |
           python main.py
 
