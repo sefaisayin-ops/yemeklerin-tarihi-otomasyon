@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import requests
 import edge_tts
+# Keep this file paired with research.py from the same release.
 from research import research_and_verify
 
 ROOT = Path(__file__).resolve().parent
