@@ -27,11 +27,14 @@ for folder in (OUT, WORK, CACHE_DIR):
     folder.mkdir(parents=True, exist_ok=True)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-# Kota hatasında aynı modele tekrar istek atılmaz; geçici 5xx/ağ hataları sınırlı denenir.
-GEMINI_RETRY_DELAYS = [2, 5]
-GEMINI_DEFAULT_FALLBACKS = ["gemini-flash-lite-latest"]
+
+# 503 geçici yoğunluk hataları için artan bekleme süreleri.
+GEMINI_RETRY_DELAYS = [3, 8, 15]
+
+# Yalnızca metin üretimi için belirlediğimiz güvenilir yedek.
+GEMINI_DEFAULT_FALLBACKS = ["gemini-3.5-flash-lite"]
 _MODEL_CANDIDATES_CACHE = None
 VOICE = os.getenv("TTS_VOICE", "tr-TR-AhmetNeural")
 WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
