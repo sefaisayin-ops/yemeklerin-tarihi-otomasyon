@@ -684,7 +684,7 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
 
     if any(not c["passed"] for c in claim_report):
         print("Desteklenmeyen/Ã§eliÅkili iddialar iÃ§in senaryo dÃ¼zeltmesi deneniyor...")
-        rewrite_prompt = f"""Senaryoyu aÅaÄÄ±daki doÄrulama raporuna gÃ¶re dÃ¼zelt. YalnÄ±zca kaynak alÄ±ntÄ±larÄ±yla desteklenen olgularÄ± koru. passed=false olan iddialarÄ±, rapordaki kanÄ±tlarÄ±n desteklediÄi daha temkinli ifadeye Ã§evir veya tamamen Ã§Ä±kar. Yeni tarih, kiÅi, sayÄ±, alÄ±ntÄ± ya da olay ekleme. passed=true olan iddialarÄ± koru. 6-8 sahne ve toplam 75-95 TÃ¼rkÃ§e kelime hedefle. Kaynak listesini aÅaÄÄ±daki incelenmiÅ kaynaklarla sÄ±nÄ±rla. Her sahne narration,video_query,image_query,camera alanlarÄ±nÄ± iÃ§ersin. YalnÄ±zca JSON: title,description,scenes,sources.
+        rewrite_prompt = f"""Senaryoyu aÅaÄÄ±daki doÄrulama raporuna gÃ¶re dÃ¼zelt. YalnÄ±zca kaynak alÄ±ntÄ±larÄ±yla desteklenen olgularÄ± koru. passed=false olan iddialarÄ±, rapordaki kanÄ±tlarÄ±n desteklediÄi daha temkinli ifadeye Ã§evir veya tamamen Ã§Ä±kar. Yeni tarih, kiÅi, sayÄ±, alÄ±ntÄ± ya da olay ekleme. passed=true olan iddialarÄ± koru. 5-6 sahne ve toplam 75-95 TÃ¼rkÃ§e kelime hedefle. Kaynak listesini aÅaÄÄ±daki incelenmiÅ kaynaklarla sÄ±nÄ±rla. Her sahne narration,video_query,image_query,camera alanlarÄ±nÄ± iÃ§ersin. YalnÄ±zca JSON: title,description,scenes,sources.
 RAPOR:\n{json.dumps(claim_report, ensure_ascii=False)}
 Ä°NCELENMÄ°Å KAYNAKLAR:\n{json.dumps([{k:s.get(k) for k in ('title','url','score')} for s in fetched], ensure_ascii=False)}
 MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
