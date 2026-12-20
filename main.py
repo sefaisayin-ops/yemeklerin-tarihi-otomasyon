@@ -743,3 +743,4 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"\nHATA: {exc}", file=sys.stderr)
         sys.exit(1)
+ 
