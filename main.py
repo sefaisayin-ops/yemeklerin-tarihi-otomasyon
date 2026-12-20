@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import requests
 import edge_tts
+# Keep this file paired with research.py from the same release.
 from research import research_and_verify
 
 ROOT = Path(__file__).resolve().parent
@@ -27,14 +28,11 @@ for folder in (OUT, WORK, CACHE_DIR):
     folder.mkdir(parents=True, exist_ok=True)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest").strip()
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-
-# 503 geçici yoğunluk hataları için artan bekleme süreleri.
-GEMINI_RETRY_DELAYS = [3, 8, 15]
-
-# Yalnızca metin üretimi için belirlediğimiz güvenilir yedek.
-GEMINI_DEFAULT_FALLBACKS = ["gemini-3.5-flash-lite"]
+# Kota hatasında aynı modele tekrar istek atılmaz; geçici 5xx/ağ hataları sınırlı denenir.
+GEMINI_RETRY_DELAYS = [2, 5]
+GEMINI_DEFAULT_FALLBACKS = ["gemini-flash-lite-latest"]
 _MODEL_CANDIDATES_CACHE = None
 VOICE = os.getenv("TTS_VOICE", "tr-TR-AhmetNeural")
 WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
@@ -91,53 +89,17 @@ def list_available_models():
 
 def get_model_candidates():
     global _MODEL_CANDIDATES_CACHE
-
     if _MODEL_CANDIDATES_CACHE is not None:
         return list(_MODEL_CANDIDATES_CACHE)
 
     preferred = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip()
-
-    extras = [
-        x.strip()
-        for x in os.getenv("GEMINI_FALLBACK_MODELS", "").split(",")
-        if x.strip()
-    ]
-
-    # Görsel üretim modellerini ve eski modelleri engelle.
-    blocked = (
-        "image",
-        "embedding",
-        "aqa",
-        "tts",
-        "2.5",
-    )
-
-    candidates = (
-        [preferred]
-        + extras
-        + GEMINI_DEFAULT_FALLBACKS
-    )
-
-    clean = []
-
-    for model in candidates:
-        model = model.strip()
-
-        if not model:
-            continue
-
-        if any(word in model.lower() for word in blocked):
-            print(f"Uygun olmayan Gemini yedeği atlandı: {model}")
-            continue
-
-        if model not in clean:
-            clean.append(model)
-
-    _MODEL_CANDIDATES_CACHE = clean
-
-    print("Gemini model sırası: " + " -> ".join(clean))
-
-    return list(clean)
+    extras = [x.strip() for x in os.getenv("GEMINI_FALLBACK_MODELS", "").split(",") if x.strip()]
+    # Lite modeli, kullanıcı secret tanımlamasa da son güvenli yedektir.
+    # API listesindeki modeller yalnızca generateContent destekliyorsa eklenir.
+    available = [m for m in list_available_models() if "flash" in m.lower()][:5]
+    candidates = ([preferred] if preferred else []) + extras + GEMINI_DEFAULT_FALLBACKS + available
+    _MODEL_CANDIDATES_CACHE = list(dict.fromkeys(x for x in candidates if x))
+    return list(_MODEL_CANDIDATES_CACHE)
 
 
 def extract_json(value):
@@ -263,15 +225,11 @@ Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici ve doğrula
 Kesin olmayan bilgiyi kesin yazma; uydurma tarih, kişi, alıntı veya URL üretme.
 Yalnızca JSON ver. Şema:
 {"title":"...","description":"...","scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
-Kurallar: 5-6 sahne; toplam anlatım 75-95 Türkçe kelime.
-En fazla 3 muhtemel kurumsal, akademik, müze veya ansiklopedi kaynağı öner.
-Yalnızca seçilen konunun tarihsel gelişimiyle doğrudan ilgili kaynakları öner.
-Kaynak sayısını doldurmak için ilgisiz kaynak ekleme.
-URL uydurma. Kaynaklar adaydır; içerikleri ayrıca doğrulanacaktır. URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
+Kurallar: 5-6 sahne; toplam anlatım 75-95 Türkçe kelime; ilk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Sahne başına tek görsel fikir. Arama terimleri İngilizce ve somut olsun. En fazla 3 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; yalnızca gerçekten bildiğin URL'leri ver, URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
     story = gemini_json(prompt)
     scenes = story.get("scenes") if isinstance(story, dict) else None
-    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 9:
-        raise RuntimeError("Gemini 5-9 arası sahne üretmedi.")
+    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
+        raise RuntimeError("Gemini 5-6 arası sahne üretmedi.")
     for i, scene in enumerate(scenes, 1):
         if not scene.get("narration") or not scene.get("image_query"):
             raise RuntimeError(f"{i}. sahnede anlatım veya image_query eksik.")
@@ -669,32 +627,19 @@ def main():
     )
     (OUT / "research_report.json").write_text(json.dumps(research_report, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Araştırma sonrası son senaryo kontrolü.
+    # Research output is checked again before any media is downloaded or rendered.
     scenes = story.get("scenes") if isinstance(story, dict) else None
-    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 9:
-        raise RuntimeError(
-            f"Araştırma sonrasında geçerli sahne sayısı 5-9 aralığında değil: "
-            f"{len(scenes) if isinstance(scenes, list) else 0}"
-        )
-
+    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
+        raise RuntimeError("Araştırma sonrasında 5-6 geçerli sahne kalmadı; video güvenli biçimde durduruldu.")
+    if not isinstance(sources, list) or not 2 <= len(sources) <= 3:
+        raise RuntimeError("Araştırma sonrasında 2-3 doğrulanmış kaynak bulunamadı; video durduruldu.")
     for index, scene in enumerate(scenes, 1):
         if not isinstance(scene, dict):
-            raise RuntimeError(f"{index}. sahne geçerli bir nesne değil.")
-        narration = str(scene.get("narration", "")).strip()
-        image_query = str(scene.get("image_query", "")).strip()
-        if not narration:
-            raise RuntimeError(f"{index}. sahnenin anlatımı boş.")
-        if not image_query:
-            raise RuntimeError(f"{index}. sahnenin image_query alanı boş.")
-        scene.setdefault("video_query", image_query)
+            raise RuntimeError(f"Araştırma sonrası {index}. sahne geçerli değil.")
+        if not str(scene.get("narration", "")).strip() or not str(scene.get("image_query", "")).strip():
+            raise RuntimeError(f"Araştırma sonrası {index}. sahnede anlatım veya görsel arama terimi eksik.")
+        scene.setdefault("video_query", scene["image_query"])
         scene.setdefault("camera", "push-in")
-
-    if not isinstance(sources, list) or len(sources) < 2:
-        raise RuntimeError(
-            "Doğrulanmış en az iki kaynak bulunmadığı için video üretimi durduruldu."
-        )
-
-    print(f"Son kontrol başarılı: {len(scenes)} sahne, {len(sources)} doğrulanmış kaynak.")
 
     scene_audios, scene_videos, credits, scene_texts, durations = [], [], [], [], []
     print("3/7 Ses ve sahne medyaları hazırlanıyor...")
