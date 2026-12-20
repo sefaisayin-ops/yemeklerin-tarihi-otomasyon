@@ -225,17 +225,31 @@ Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici ve doğrula
 Kesin olmayan bilgiyi kesin yazma; uydurma tarih, kişi, alıntı veya URL üretme.
 Yalnızca JSON ver. Şema:
 {"title":"...","description":"...","scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
-Kurallar: 5-6 sahne; toplam anlatım 75-95 Türkçe kelime; ilk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Sahne başına tek görsel fikir. Arama terimleri İngilizce ve somut olsun. En fazla 3 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; yalnızca gerçekten bildiğin URL'leri ver, URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
-    story = gemini_json(prompt)
-    scenes = story.get("scenes") if isinstance(story, dict) else None
-    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
-        raise RuntimeError("Gemini 5-6 arası sahne üretmedi.")
-    for i, scene in enumerate(scenes, 1):
-        if not scene.get("narration") or not scene.get("image_query"):
-            raise RuntimeError(f"{i}. sahnede anlatım veya image_query eksik.")
-        scene.setdefault("video_query", scene["image_query"])
-        scene.setdefault("camera", "push-in")
-    return story
+Kurallar: TAM 6 sahne üret; toplam anlatım 75-95 Türkçe kelime olsun. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahnede tek görsel fikir ve ayrı, somut İngilizce arama terimleri kullan. En fazla 6 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; yalnızca gerçekten bildiğin URL'leri ver, URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
+
+    last_error = ""
+    for attempt in range(1, 3):
+        attempt_prompt = prompt
+        if attempt > 1:
+            attempt_prompt += "\nÖNEMLİ DÜZELTME: Önceki yanıt sahne sayısı veya zorunlu alanlar bakımından geçersizdi. Bu kez mutlaka 6 ayrı sahne üret; sahneleri birleştirme veya eksik bırakma. Aynı JSON şemasına uy."
+        story = gemini_json(attempt_prompt)
+        scenes = story.get("scenes") if isinstance(story, dict) else None
+        valid = isinstance(scenes, list) and len(scenes) == 6
+        if valid:
+            for i, scene in enumerate(scenes, 1):
+                if not isinstance(scene, dict) or not str(scene.get("narration", "")).strip() or not str(scene.get("image_query", "")).strip():
+                    valid = False
+                    last_error = f"{i}. sahnede anlatım veya image_query eksik."
+                    break
+                scene.setdefault("video_query", scene["image_query"])
+                scene.setdefault("camera", "push-in")
+        else:
+            last_error = f"Gemini 6 sahne yerine {len(scenes) if isinstance(scenes, list) else 0} sahne üretti."
+        if valid:
+            return story
+        print(f"Senaryo biçimi geçersiz ({attempt}/2): {last_error}")
+
+    raise RuntimeError("İki denemede de 6 geçerli sahne üretilemedi: " + last_error)
 
 
 # ---------------- Wikimedia license and media ----------------
