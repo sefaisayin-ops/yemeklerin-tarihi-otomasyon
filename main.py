@@ -263,7 +263,11 @@ Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici ve doğrula
 Kesin olmayan bilgiyi kesin yazma; uydurma tarih, kişi, alıntı veya URL üretme.
 Yalnızca JSON ver. Şema:
 {"title":"...","description":"...","scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
-Kurallar: 6-8 sahne; toplam anlatım 75-95 Türkçe kelime; ilk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Sahne başına tek görsel fikir. Arama terimleri İngilizce ve somut olsun. En az 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
+Kurallar: 5-6 sahne; toplam anlatım 75-95 Türkçe kelime.
+En fazla 3 muhtemel kurumsal, akademik, müze veya ansiklopedi kaynağı öner.
+Yalnızca seçilen konunun tarihsel gelişimiyle doğrudan ilgili kaynakları öner.
+Kaynak sayısını doldurmak için ilgisiz kaynak ekleme.
+URL uydurma. Kaynaklar adaydır; içerikleri ayrıca doğrulanacaktır. URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
     story = gemini_json(prompt)
     scenes = story.get("scenes") if isinstance(story, dict) else None
     if not isinstance(scenes, list) or not 5 <= len(scenes) <= 9:
