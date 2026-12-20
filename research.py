@@ -20,10 +20,11 @@ INTERNET_ARCHIVE = "https://archive.org/advancedsearch.php"
 EUROPEANA = "https://api.europeana.eu/record/v2/search.json"
 TIMEOUT = (12, 35)
 MAX_PAGE_BYTES = 1_500_000
-MAX_PAGE_CHARS = 10_000
-MAX_CANDIDATES = 10
-MAX_SEARCH_QUERIES = 2
-MAX_VERIFIED_SOURCES = 3
+MAX_PAGE_CHARS = 14_000
+MAX_CANDIDATES = 24
+MAX_SEARCH_QUERIES = 4
+MAX_VERIFIED_SOURCES = 6
+# Keep the original minimum source requirement and all claim thresholds unchanged.
 MIN_VERIFIED_SOURCES = 2
 MIN_SCENES = 5
 MAX_SCENES = 6
@@ -107,11 +108,16 @@ def _request_json(session, url, params, headers=None):
 
 
 def _search_queries(story):
-    """Build at most two concise, topic-focused searches for any food subject."""
+    """Build four complementary, topic-focused searches for any food subject."""
     title = re.sub(r"\s+", " ", str(story.get("title", "")).strip())
     if not title:
         return []
-    queries = [title, f"{title} origin history development"]
+    queries = [
+        title,
+        f"{title} origin history",
+        f"{title} historical development traditional preparation",
+        f"{title} museum archive historical records",
+    ]
     return list(dict.fromkeys(q for q in queries if q))[:MAX_SEARCH_QUERIES]
 
 
@@ -209,7 +215,7 @@ def discover_academic_sources(topic, session=None, mailto=""):
             continue
         try:
             data = _request_json(session, OPENALEX, {
-                "search": query, "per-page": 8,
+                "search": query, "per-page": 12,
                 "select": "id,doi,title,publication_year,authorships,primary_location,type,cited_by_count",
             }, headers)
             for work in data.get("results", []):
@@ -230,7 +236,7 @@ def discover_academic_sources(topic, session=None, mailto=""):
             print(f"OpenAlex aramasÄ± baÅarÄ±sÄ±z ({query[:70]}): {exc}")
         try:
             data = _request_json(session, CROSSREF, {
-                "query.bibliographic": query, "rows": 8,
+                "query.bibliographic": query, "rows": 12,
                 "select": "title,URL,DOI,published,author,type,publisher,is-referenced-by-count",
             }, headers)
             for item in data.get("message", {}).get("items", []):
@@ -257,7 +263,7 @@ def discover_internet_archive_sources(topic, session=None):
         try:
             data = _request_json(session, INTERNET_ARCHIVE, {
                 "q": f"({query}) AND mediatype:(texts)", "fl[]": ["identifier", "title", "year", "creator", "mediatype"],
-                "rows": 6, "page": 1, "output": "json",
+                "rows": 8, "page": 1, "output": "json",
             })
             for doc in data.get("response", {}).get("docs", []):
                 identifier = doc.get("identifier")
@@ -282,7 +288,7 @@ def discover_europeana_sources(topic, session=None, api_key=""):
     found = []
     for query in (topic if isinstance(topic, list) else [topic]):
         try:
-            data = _request_json(session, EUROPEANA, {"wskey": api_key, "query": query, "rows": 6, "profile": "rich"})
+            data = _request_json(session, EUROPEANA, {"wskey": api_key, "query": query, "rows": 8, "profile": "rich"})
             for item in data.get("items", []):
                 item_id = str(item.get("id", "")).strip()
                 if item_id:
@@ -446,7 +452,7 @@ CÃMLELER:
 
 def _evaluate_claims(claims, sources, gemini_json):
     # Keep each source excerpt bounded to control prompt size.
-    compact_sources = [{"id": s["id"], "title": s["title"], "url": s["url"], "publisher": s.get("publisher", ""), "text": s["text"][:3500]} for s in sources]
+    compact_sources = [{"id": s["id"], "title": s["title"], "url": s["url"], "publisher": s.get("publisher", ""), "text": s["text"][:5000]} for s in sources]
     prompt = f"""YalnÄ±zca aÅaÄÄ±daki kaynak metinlerini kullanarak tarihsel iddialarÄ± denetle. Her iddia-kaynak Ã§ifti iÃ§in supported, contradicted veya not_enough ver. Sadece konu benzerliÄi destek deÄildir. supported veya contradicted diyebilmek iÃ§in kaynak metninden kÄ±sa ve BÄ°REBÄ°R alÄ±ntÄ± quote alanÄ±na kopyala. AlÄ±ntÄ± kaynak metninde aynen bulunmuyorsa not_enough seÃ§. Kaynakta olmayan tarih/kiÅi/olay ekleme. AynÄ± yayÄ±ncÄ±ya ait kaynaklarÄ± baÄÄ±msÄ±z sayma. Her iddia iÃ§in mÃ¼mkÃ¼nse bÃ¼tÃ¼n kaynaklarÄ± deÄerlendir.
 YalnÄ±zca JSON: {{\"assessments\":[{{\"claim_id\":\"C1\",\"source_id\":\"S1\",\"status\":\"supported|contradicted|not_enough\",\"quote\":\"kaynak metninden birebir kÄ±sa alÄ±ntÄ± veya boÅ\",\"reason\":\"kÄ±sa aÃ§Ä±klama\"}}]}}
 Ä°DDÄ°ALAR:\n{json.dumps(claims, ensure_ascii=False)}
@@ -657,8 +663,11 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
             if not _page_is_relevant(page_text, story_terms):
                 print(f"Konu dÄ±ÅÄ± sayfa elendi: {item['title'][:90]}")
                 continue
-            # Redirect duplicates are removed after resolving final URLs.
-            if any(_registrable_domain(x["url"]) == _registrable_domain(final_url) and x["url"] == final_url for x in fetched):
+            # Keep one page per independent publisher domain. A second URL
+            # from the same institution cannot count as independent corroboration.
+            final_domain = _registrable_domain(final_url)
+            if any(_registrable_domain(x["url"]) == final_domain for x in fetched):
+                print(f"AynÄ± yayÄ±ncÄ± alan adÄ± zaten alÄ±ndÄ±; baÄÄ±msÄ±z kaynak deÄil: {final_domain}")
                 continue
             entry = {**item, "url": final_url, "text": page_text, "id": f"S{len(fetched)+1}"}
             entry["base_score"] = _source_base_score(entry, page_text)
@@ -762,12 +771,15 @@ MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
             "candidates_selected": candidate_count,
             "source_limit": MAX_VERIFIED_SOURCES,
             "sources_read": len(fetched),
+            "unique_source_domains": len({_registrable_domain(s["url"]) for s in fetched}),
+            "source_providers": {provider: sum(1 for source in fetched if source.get("provider", "") == provider)
+                                 for provider in sorted({source.get("provider", "") for source in fetched})},
             "claims_total": len(claim_report),
             "claims_passed": passed_claims,
             "claims_not_passed": len(claim_report) - passed_claims,
             "scenes_final": len(story.get("scenes", [])),
         },
-        "method": "Topic-title focused source discovery with Unicode-safe relevance filtering; at most three readable relevant pages; exact-quote-checked claim/source assessment; one bounded rewrite and re-verification",
+        "method": "Topic-focused discovery across four search angles; Unicode-safe relevance filtering; up to six readable pages from distinct publisher domains; exact-quote-checked claim/source assessment; one bounded rewrite and re-verification",
         "score_note": "0-100 heuristic: institutional reputation 25, direct claim support 30, primary-source signal 20, author/publication metadata 10, independent corroboration 15; counter-evidence is penalized. Not a scientific truth probability.",
         "threshold": "High-importance claims require two independent supporting domains; medium/low claims require one. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
         "claims": claim_report,
