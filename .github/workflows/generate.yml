@@ -23,7 +23,7 @@ jobs:
 
       - name: FFmpeg ve yazı tipi kur
         run: |
-          sudo apt-get update
+          sudo apt-get 
           sudo apt-get install -y ffmpeg fonts-dejavu-core
 
       - name: Python paketlerini kur
@@ -58,5 +58,5 @@ jobs:
 
 - name: Install system tools
   run: |
-    sudo apt-get update
+    sudo apt-get 
     sudo apt-get install -y ffmpeg espeak-ng
