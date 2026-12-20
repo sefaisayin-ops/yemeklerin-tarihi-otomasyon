@@ -3,6 +3,12 @@ name: Yemeklerin Tarihi Video Üretimi
 
 on:
   workflow_dispatch:
+    inputs:
+      gemini_model:
+        description: 'Gemini modeli (boş bırakılırsa varsayılan model kullanılır)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -13,8 +19,22 @@ concurrency:
 
 jobs:
   generate-video:
+    name: Video üret ve çıktıları yükle
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
+
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ inputs.gemini_model || 'gemini-2.5-flash' }}
+      GEMINI_FALLBACK_MODELS: ${{ vars.GEMINI_FALLBACK_MODELS }}
+      PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      EUROPEANA_API_KEY: ${{ secrets.EUROPEANA_API_KEY }}
+      RESEARCH_EMAIL: ${{ vars.RESEARCH_EMAIL }}
+      TTS_VOICE: tr-TR-AhmetNeural
+      PYTHONUNBUFFERED: '1'
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
 
     steps:
       - name: Depoyu indir
@@ -23,51 +43,69 @@ jobs:
       - name: Python 3.11 kur
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: pip
+          python-version: '3.11'
 
-      - name: Sistem paketlerini kur
+      - name: FFmpeg, font ve ses yedek motorunu kur
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             ffmpeg \
-            espeak-ng \
-            fonts-dejavu-core
+            fonts-dejavu-core \
+            fontconfig \
+            espeak-ng
+          fc-cache -f
+          ffmpeg -version
+          ffprobe -version
+          espeak-ng --version
 
-      - name: Python paketlerini kur
+      - name: Python bağımlılıklarını kur
         run: |
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then
-            pip install -r requirements.txt
+            python -m pip install -r requirements.txt
           fi
-          pip install requests edge-tts
+          python -m pip install requests edge-tts
 
-      - name: Gerekli dosyaları kontrol et
+      - name: Python dosyalarını sözdizimi açısından kontrol et
         run: |
-          test -f main.py
-          test -f research.py
-          ffmpeg -version
-          ffprobe -version
+          python -m py_compile main.py research.py
+
+      - name: Araştırma API önbelleğini geri yükle
+        uses: actions/cache@v4
+        with:
+          path: api_cache
+          key: yemek-tarihi-api-cache-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            yemek-tarihi-api-cache-${{ runner.os }}-${{ github.ref_name }}-
+            yemek-tarihi-api-cache-${{ runner.os }}-
+
+      - name: Gerekli API anahtarını kontrol et
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo 'HATA: GEMINI_API_KEY GitHub Secrets içinde tanımlı değil.'
+            exit 1
+          fi
+          echo 'Gemini API anahtarı bulundu.'
 
       - name: Videoyu üret
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          EUROPEANA_API_KEY: ${{ secrets.EUROPEANA_API_KEY }}
-          RESEARCH_EMAIL: ${{ vars.RESEARCH_EMAIL }}
-          PYTHONUNBUFFERED: "1"
-          PYTHONUTF8: "1"
-          PYTHONIOENCODING: "utf-8"
-        run: |
-          python main.py
+        run: python -u main.py
 
-      - name: Üretilen videoları ve raporları yükle
+      - name: Üretilen dosyaları doğrula
+        if: success()
+        run: |
+          test -s output/video.mp4
+          test -s output/description.txt
+          test -s output/sources.txt
+          test -s output/research_report.json
+          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 output/video.mp4
+          echo 'Video ve rapor dosyaları hazır.'
+
+      - name: Çıktıları Artifacts olarak yükle
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: yemeklerin-tarihi-${{ github.run_number }}
-          path: |
-            output/
+          path: output/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 14
+          compression-level: 0
