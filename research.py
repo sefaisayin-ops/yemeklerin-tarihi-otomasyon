@@ -22,9 +22,11 @@ TIMEOUT = (12, 35)
 MAX_PAGE_BYTES = 1_500_000
 MAX_PAGE_CHARS = 10_000
 MAX_CANDIDATES = 10
-MAX_CANDIDATES = 10
 MAX_SEARCH_QUERIES = 2
 MAX_VERIFIED_SOURCES = 3
+MIN_VERIFIED_SOURCES = 2
+MIN_SCENES = 5
+MAX_SCENES = 6
 
 TRUSTED_HINTS = (
     ".edu", ".gov", ".ac.", "museum", "musee", "metmuseum", "britishmuseum",
@@ -105,108 +107,95 @@ def _request_json(session, url, params, headers=None):
 
 
 def _search_queries(story):
-    """Her yemek konusu için iki kısa, tarih odaklı arama üret."""
+    """Build at most two concise, topic-focused searches for any food subject."""
     title = re.sub(r"\s+", " ", str(story.get("title", "")).strip())
-
     if not title:
         return []
-
-    queries = [
-        title,
-        f"{title} origin history development spread",
-    ]
-
-    return list(dict.fromkeys(queries))[:MAX_SEARCH_QUERIES]
+    queries = [title, f"{title} origin history development"]
+    return list(dict.fromkeys(q for q in queries if q))[:MAX_SEARCH_QUERIES]
 
 
 _TOPIC_STOPWORDS = {
-    # İngilizce genel kelimeler
-    "the", "and", "for", "with", "from", "that", "this", "into",
-    "was", "were", "history", "histories", "historical",
-    "story", "world", "food", "foods", "origin", "origins",
-    "ancient", "antique", "development", "evolution",
-    "discovery", "introduction", "overview", "culture",
-
-    # Türkçe genel kelimeler
-    "yemek", "yemekler", "tarih", "tarihi", "tarihsel",
-    "tarihçe", "dünya", "dünyaya", "nasıl", "neden",
-    "gerçek", "gizem", "bir", "ile", "olan", "olarak",
-    "kadar", "sonra", "önce", "çok", "daha",
-    "köken", "kökeni", "kökenler", "kökenleri",
-    "gelişim", "gelişimi", "keşif", "keşfi",
-    "antik", "çağ", "çağlar", "kültür", "kültürü",
-    "yolculuk", "serüven", "hikaye", "hikâye",
+    "the", "and", "for", "with", "from", "that", "this", "into", "was", "were",
+    "history", "story", "world", "food", "foods", "yemek", "yemekler", "tarih",
+    "tarihi", "dÃ¼nya", "dÃ¼nyaya", "nasÄ±l", "neden", "gerÃ§ek", "gizem", "bir", "ile",
+    "olan", "olarak", "kadar", "sonra", "Ã¶nce", "Ã§ok", "daha", "origin", "development",
+    "yolculuk", "yolculuÄu", "serÃ¼ven", "serÃ¼veni", "keÅif", "keÅfi", "yÃ¼kseliÅ",
+    "yÃ¼kseliÅi", "geÃ§miÅ", "geÃ§miÅi", "kÃ¶ken", "kÃ¶keni", "yayÄ±ldÄ±", "yayÄ±lÄ±ÅÄ±",
 }
-
 _TOPIC_ALIASES = {
-    "vanilya": ("vanilla",), "vanilla": ("vanilya",),
-    "kahve": ("coffee",), "coffee": ("kahve",),
-    "Ã§ikolata": ("chocolate",), "chocolate": ("Ã§ikolata",),
-    "domates": ("tomato", "tomatoes"), "tomato": ("domates",),
-    "patates": ("potato", "potatoes"), "potato": ("patates",),
-    "pirinÃ§": ("rice",), "rice": ("pirinÃ§",),
-    "makarna": ("pasta",), "pasta": ("makarna",),
-    "Ã§ay": ("tea",), "tea": ("Ã§ay",),
-    "dondurma": ("ice cream",), "dondurmanÄ±n": ("ice cream",),
-    "ice cream": ("dondurma",),
-    "zeytinyaÄÄ±": ("olive oil",), "olive oil": ("zeytinyaÄÄ±",),
-    "ekmek": ("bread",), "bread": ("ekmek",),
-    "yoÄurt": ("yogurt", "yoghurt"), "yogurt": ("yoÄurt",),
-    "yoghurt": ("yoÄurt",),
+    "vanilya": {"vanilla"}, "vanilla": {"vanilya"},
+    "kahve": {"coffee"}, "coffee": {"kahve"},
+    "Ã§ikolata": {"chocolate"}, "chocolate": {"Ã§ikolata"},
+    "domates": {"tomato", "tomatoes"}, "tomato": {"domates"}, "tomatoes": {"domates"},
+    "patates": {"potato", "potatoes"}, "potato": {"patates"}, "potatoes": {"patates"},
+    "pirinÃ§": {"rice"}, "rice": {"pirinÃ§"},
+    "makarna": {"pasta"}, "pasta": {"makarna"},
+    "Ã§ay": {"tea"}, "tea": {"Ã§ay"},
+    "pizza": {"pizza"},
+    "dondurma": {"ice", "cream", "ice cream"}, "ice": {"dondurma"},
+    "zeytinyaÄÄ±": {"olive", "oil", "olive oil"}, "zeytinyaÄ": {"olive", "oil", "olive oil"}, "olive": {"zeytinyaÄÄ±", "zeytinyaÄ"},
+    "ekmek": {"bread"}, "bread": {"ekmek"},
+    "yoÄurt": {"yogurt", "yoghurt"}, "yogurt": {"yoÄurt"}, "yoghurt": {"yoÄurt"},
 }
+
+
+def _tokens(value):
+    """Unicode-safe words; Python 3's default Unicode regex handles Turkish letters."""
+    return re.findall(r"[^\W_]+", str(value or "").casefold(), flags=re.UNICODE)
+
+
+def _strip_turkish_suffix(token):
+    """Remove only common Turkish inflections, without broad six-letter stemming."""
+    suffixes = (
+        "larÄ±ndan", "lerinden", "larÄ±nÄ±n", "lerinin", "larÄ±na", "lerine",
+        "larÄ±ndan", "lerinden", "larÄ±nÄ±n", "lerinin", "larÄ±nÄ±n", "lerinin",
+        "larÄ±mÄ±z", "lerimiz", "larÄ±mÄ±z", "lerimiz", "larÄ±nÄ±n", "lerinin",
+        "lardan", "lerden", "larÄ±n", "lerin", "larÄ±", "leri", "dan", "den",
+        "tan", "ten", "Ä±nÄ±n", "inin", "unun", "Ã¼nÃ¼n", "nÄ±n", "nin", "nun", "nÃ¼n",
+        "Ä±na", "ine", "una", "Ã¼ne", "in", "Ä±n", "un", "Ã¼n",
+    )
+    for suffix in sorted(set(suffixes), key=len, reverse=True):
+        if len(token) - len(suffix) >= 4 and token.endswith(suffix):
+            return token[:-len(suffix)]
+    return token
 
 
 def _topic_terms(story):
-    """Konu kelimelerini yalnÄ±zca baÅlÄ±ktan Ã§Ä±kar."""
-    title = str(story.get("title", "")).casefold()
-    words = re.findall(r"[a-zA-ZÃ-Å¾0-9Ã§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ]+", title)
-    terms = {
-        word for word in words
-        if len(word) >= 4 and word not in _TOPIC_STOPWORDS
-    }
-    expanded = set(terms)
-    for term in tuple(terms):
-        expanded.update(_TOPIC_ALIASES.get(term, ()))
-        if len(term) >= 6:
-            stem = term[:6]
-            expanded.add(stem)
-            for alias_key, aliases in _TOPIC_ALIASES.items():
-                if alias_key.startswith(stem) or stem.startswith(alias_key[:6]):
-                    expanded.update(aliases)
-    return expanded
+    # The title is the topic anchor. Narration is intentionally excluded because it
+    # may contain comparisons/examples that would broaden the search into unrelated foods.
+    title = str(story.get("title", ""))
+    terms = set()
+    for word in _tokens(title):
+        base = _strip_turkish_suffix(word)
+        if len(base) >= 4 and base not in _TOPIC_STOPWORDS:
+            terms.add(base)
+            terms.update(_TOPIC_ALIASES.get(base, ()))
+    return terms
 
 
-def _term_matches_text(term, text):
-    """Bir kelimeyi veya Ã§ok kelimeli konu ifadesini metinde arar."""
-    text = str(text or "").casefold()
-    term = str(term or "").casefold().strip()
-    if not term:
-        return False
-    if " " in term:
-        return term in text
-    words = re.findall(r"[a-zA-ZÃ-Å¾0-9Ã§ÄÄ±Ã¶ÅÃ¼ÃÄÄ°ÃÅÃ]+", text)
-    for word in words:
-        if word == term:
+def _matches_topic(text, story_terms):
+    if not story_terms:
+        return True
+    words = set(_tokens(text))
+    normalized = {_strip_turkish_suffix(word) for word in words}
+    for term in story_terms:
+        if term in words or term in normalized:
             return True
-        if len(term) >= 6 and len(word) >= 6:
-            if word.startswith(term[:6]) or term.startswith(word[:6]):
+        for alias in _TOPIC_ALIASES.get(term, ()):
+            if alias in words or alias in normalized:
                 return True
     return False
 
 
 def _candidate_is_relevant(item, story_terms):
-    """Aday baÅlÄ±ÄÄ± gerÃ§ek video konusuyla iliÅkili olmalÄ±."""
-    if not story_terms:
-        return False
-    title = str(item.get("title", ""))
-    return any(_term_matches_text(term, title) for term in story_terms)
+    """Reject clearly unrelated titles before downloading page text."""
+    return _matches_topic(item.get("title", ""), story_terms)
 
 
-def _page_is_relevant(text, story_terms):
-    """Sayfa gÃ¶vdesinde de konuya dair ifade bulunmasÄ±nÄ± zorunlu tut."""
-    if not story_terms:
-        return False
-    return any(_term_matches_text(term, text) for term in story_terms)
+def _page_is_relevant(page_text, story_terms):
+    """Require the topic anchor to appear in the readable page text."""
+    return _matches_topic(page_text, story_terms)
 
 
 def discover_academic_sources(topic, session=None, mailto=""):
@@ -328,6 +317,9 @@ def _diverse_candidates(items, limit=MAX_CANDIDATES):
     groups = {provider: [] for provider in order}
     for item in unique:
         groups.setdefault(item.get("provider", "Other"), []).append(item)
+    # Within each provider, prefer institutional/academic hosts before generic pages.
+    for provider_items in groups.values():
+        provider_items.sort(key=lambda item: _domain_trust(item.get("url", "")), reverse=True)
     selected = []
     while len(selected) < limit:
         added = False
@@ -501,7 +493,9 @@ def _claim_results(claims, sources, assessments):
         independent = {_registrable_domain(s["url"]) for s in supporting}
         primary_signal = any(_looks_like_primary_source(s) for s in supporting)
         institutional = any(_domain_trust(s["url"]) >= 25 for s in supporting)
-        # Two independent domains, at least one institutional source, and no verified contradiction.
+        # With a strict three-source ceiling: high-impact claims need two
+        # independent domains; other claims need one. Institutional support
+        # and the absence of verified counter-evidence remain mandatory.
         required_sources = 2 if claim.get("importance") == "high" else 1
         passed = len(independent) >= required_sources and institutional and not contradicted
         results.append({
@@ -621,10 +615,10 @@ def _local_remove_unsupported_claims(story, claim_report):
             scene.setdefault("camera", "push-in")
             kept_scenes.append(scene)
 
-    if not 5 <= len(kept_scenes) <= 9:
+    if not MIN_SCENES <= len(kept_scenes) <= MAX_SCENES:
         raise RuntimeError(
             f"GÃ¼venli yerel dÃ¼zeltme sonrasÄ±nda {len(kept_scenes)} sahne kaldÄ±; "
-            "en az 5 sahne gerektiÄinden video durduruldu."
+            f"video iÃ§in {MIN_SCENES}-{MAX_SCENES} sahne gerekiyor. Yeni bilgi uydurulmadÄ±."
         )
     revised["scenes"] = kept_scenes
     return revised, removed_claims
@@ -648,31 +642,38 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
     story_terms = _topic_terms(story)
     before_filter = len(candidates)
     candidates = [item for item in candidates if _candidate_is_relevant(item, story_terms)]
-    print(f"Konu alaka filtresi: {before_filter} adaydan {len(candidates)} ilgili baÅlÄ±k kaldÄ±.")
-    candidates = candidates[:MAX_CANDIDATES]
+    relevant_candidate_count = len(candidates)
+    print(f"Konu alaka filtresi: {before_filter} adaydan {relevant_candidate_count} ilgili baÅlÄ±k kaldÄ±.")
+    candidates = _diverse_candidates(candidates, MAX_CANDIDATES)
+    candidate_count = len(candidates)
+    print(f"Kaynak adayÄ± sÄ±nÄ±rÄ±: en fazla {MAX_CANDIDATES}; seÃ§ilen aday: {candidate_count}.")
 
     fetched = []
     for item in candidates:
-                if len(fetched) >= MAX_VERIFIED_SOURCES:
+        if len(fetched) >= MAX_VERIFIED_SOURCES:
             break
         try:
-            final_url, text = fetch_page_text(item["url"], session)
-            if not _page_is_relevant(text, story_terms):
+            final_url, page_text = fetch_page_text(item["url"], session)
+            if not _page_is_relevant(page_text, story_terms):
                 print(f"Konu dÄ±ÅÄ± sayfa elendi: {item['title'][:90]}")
                 continue
             # Redirect duplicates are removed after resolving final URLs.
             if any(_registrable_domain(x["url"]) == _registrable_domain(final_url) and x["url"] == final_url for x in fetched):
                 continue
-            entry = {**item, "url": final_url, "text": text, "id": f"S{len(fetched)+1}"}
-            entry["base_score"] = _source_base_score(entry, text)
+            entry = {**item, "url": final_url, "text": page_text, "id": f"S{len(fetched)+1}"}
+            entry["base_score"] = _source_base_score(entry, page_text)
             fetched.append(entry)
             print(f"Kaynak metni alÄ±ndÄ± ({len(fetched)}): {entry['title'][:90]}")
         except Exception as exc:
             print(f"Kaynak metni alÄ±namadÄ±: {item['url']} ({exc})")
         time.sleep(0.2)
 
-    if len(fetched) < 2:
-        raise RuntimeError(f"Ä°Ã§eriÄi incelenebilen kaynak sayÄ±sÄ± yetersiz: {len(fetched)}. AraÅtÄ±rma eÅiÄi geÃ§ilemedi.")
+    if len(fetched) < MIN_VERIFIED_SOURCES:
+        raise RuntimeError(
+            f"Ä°Ã§eriÄi incelenebilen ilgili kaynak sayÄ±sÄ± yetersiz: {len(fetched)}; "
+            f"en az {MIN_VERIFIED_SOURCES} kaynak gerekiyor."
+        )
+    print(f"Kaynak incelemesi tamamlandÄ±: {len(fetched)}/{MAX_VERIFIED_SOURCES} kaynak.")
 
     claims = _extract_claims(story, gemini_json)
     assessments = _evaluate_claims(claims, fetched, gemini_json)
@@ -695,7 +696,7 @@ MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
         try:
             candidate = gemini_json(rewrite_prompt)
             candidate_scenes = candidate.get("scenes") if isinstance(candidate, dict) else None
-            if isinstance(candidate_scenes, list) and 5 <= len(candidate_scenes) <= 9:
+            if isinstance(candidate_scenes, list) and MIN_SCENES <= len(candidate_scenes) <= MAX_SCENES:
                 valid = True
                 for scene in candidate_scenes:
                     if not isinstance(scene, dict) or not scene.get("narration") or not scene.get("image_query"):
@@ -708,7 +709,7 @@ MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
                 else:
                     rewrite_error = "Gemini dÃ¼zeltmesinde zorunlu sahne alanlarÄ± eksik."
             else:
-                rewrite_error = "Gemini dÃ¼zeltmesinde 5-9 arasÄ± geÃ§erli scenes listesi yok."
+                rewrite_error = f"Gemini dÃ¼zeltmesinde {MIN_SCENES}-{MAX_SCENES} arasÄ± geÃ§erli scenes listesi yok."
         except Exception as exc:
             rewrite_error = str(exc)
             print(f"Gemini ile dÃ¼zeltme yapÄ±lamadÄ±: {exc}")
@@ -751,10 +752,24 @@ MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
         "score_breakdown": s["score_breakdown"],
     } for s in fetched]
     verified.sort(key=lambda x: x["score"], reverse=True)
+    passed_claims = sum(1 for claim in claim_report if claim.get("passed"))
     report = {
-        "method": "Title-focused source discovery with relevance filtering; fetched page-text; exact-quote-checked claim/source assessment; claims retain exact original scene/sentence locations for safe removal",
+        "summary": {
+            "search_queries": queries,
+            "candidates_found": before_filter,
+            "candidates_relevant": relevant_candidate_count,
+            "candidate_limit": MAX_CANDIDATES,
+            "candidates_selected": candidate_count,
+            "source_limit": MAX_VERIFIED_SOURCES,
+            "sources_read": len(fetched),
+            "claims_total": len(claim_report),
+            "claims_passed": passed_claims,
+            "claims_not_passed": len(claim_report) - passed_claims,
+            "scenes_final": len(story.get("scenes", [])),
+        },
+        "method": "Topic-title focused source discovery with Unicode-safe relevance filtering; at most three readable relevant pages; exact-quote-checked claim/source assessment; one bounded rewrite and re-verification",
         "score_note": "0-100 heuristic: institutional reputation 25, direct claim support 30, primary-source signal 20, author/publication metadata 10, independent corroboration 15; counter-evidence is penalized. Not a scientific truth probability.",
-        "threshold": "High-importance claims require three independent supporting domains; other claims require two. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
+        "threshold": "High-importance claims require two independent supporting domains; medium/low claims require one. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
         "claims": claim_report,
         "rewrite_method": rewrite_method,
         "removed_unsupported_claims": removed_claims,
