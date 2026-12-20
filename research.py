@@ -21,8 +21,10 @@ EUROPEANA = "https://api.europeana.eu/record/v2/search.json"
 TIMEOUT = (12, 35)
 MAX_PAGE_BYTES = 1_500_000
 MAX_PAGE_CHARS = 10_000
-MAX_CANDIDATES = 24
-MAX_SEARCH_QUERIES = 3
+MAX_CANDIDATES = 10
+MAX_CANDIDATES = 10
+MAX_SEARCH_QUERIES = 2
+MAX_VERIFIED_SOURCES = 3
 
 TRUSTED_HINTS = (
     ".edu", ".gov", ".ac.", "museum", "musee", "metmuseum", "britishmuseum",
@@ -103,9 +105,18 @@ def _request_json(session, url, params, headers=None):
 
 
 def _search_queries(story):
-    """Use the actual subject/title; concatenating arbitrary narration words creates noisy results."""
+    """Her yemek konusu için iki kısa, tarih odaklı arama üret."""
     title = re.sub(r"\s+", " ", str(story.get("title", "")).strip())
-    return [title] if title else []
+
+    if not title:
+        return []
+
+    queries = [
+        title,
+        f"{title} origin history development spread",
+    ]
+
+    return list(dict.fromkeys(queries))[:MAX_SEARCH_QUERIES]
 
 
 _TOPIC_STOPWORDS = {
@@ -491,7 +502,7 @@ def _claim_results(claims, sources, assessments):
         primary_signal = any(_looks_like_primary_source(s) for s in supporting)
         institutional = any(_domain_trust(s["url"]) >= 25 for s in supporting)
         # Two independent domains, at least one institutional source, and no verified contradiction.
-        required_sources = 3 if claim.get("importance") == "high" else 2
+        required_sources = 2 if claim.get("importance") == "high" else 1
         passed = len(independent) >= required_sources and institutional and not contradicted
         results.append({
             **claim, "required_independent_sources": required_sources,
@@ -638,10 +649,12 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
     before_filter = len(candidates)
     candidates = [item for item in candidates if _candidate_is_relevant(item, story_terms)]
     print(f"Konu alaka filtresi: {before_filter} adaydan {len(candidates)} ilgili baÅlÄ±k kaldÄ±.")
-    candidates = _diverse_candidates(candidates, MAX_CANDIDATES)
+    candidates = candidates[:MAX_CANDIDATES]
 
     fetched = []
     for item in candidates:
+                if len(fetched) >= MAX_VERIFIED_SOURCES:
+            break
         try:
             final_url, text = fetch_page_text(item["url"], session)
             if not _page_is_relevant(text, story_terms):
