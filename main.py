@@ -743,29 +743,121 @@ def create_sticker_png(icon_name, output_path):
     return output_path
 
 
-def build_sticker_inputs(story):
-    paths=[]
-    for i, scene in enumerate(story.get("scenes", []), 1):
-        path=WORK / f"sticker_{i:02d}.png"
-        create_sticker_png(scene.get("sticker_icon", "generic"), path)
-        paths.append(path)
-    return paths
+def detect_sticker_icon(sentence, fallback="generic"):
+    text = str(sentence or "").lower()
+
+    replacements = {
+        "ı": "i", "ğ": "g", "ü": "u",
+        "ş": "s", "ö": "o", "ç": "c"
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+
+    keywords = [
+        (("domates", "salca"), "tomato"),
+        (("pizza", "piza"), "pizza"),
+        (("makarna", "spagetti", "penne"), "pasta"),
+        (("bugday", "tahil", "arpa"), "wheat"),
+        (("ekmek", "firin", "hamur"), "bread"),
+        (("ates", "odun", "pisirme", "pisir"), "fire"),
+        (("gemi", "liman", "denizci"), "ship"),
+        (("harita", "rota", "ulke", "ticaret yolu"), "map"),
+        (("baharat", "karabiber", "tarçin"), "spice"),
+        (("peynir", "sut", "yogurt"), "cheese"),
+        (("balik", "deniz urunu"), "fish"),
+        (("yumurta",), "egg"),
+        (("kahve", "kahvehane"), "coffee"),
+        (("corba", "tencere", "yemek"), "pot"),
+    ]
+
+    for words, icon in keywords:
+        if any(word in text for word in words):
+            return icon
+
+    return fallback if fallback else "generic"
 
 
-def build_final_filter(story, durations, srt_path):
-    chains=[]
-    current="0:v"
-    cursor=0.0
-    for i, (scene, duration) in enumerate(zip(story.get("scenes", []), durations), 1):
-        nxt=f"ov{i}"
-        start,end=cursor,cursor+duration
-        scaled=f"sticker{i}"
-        chains.append(f"[{i+1}:v]scale=148:148[{scaled}]")
-        chains.append(f"[{current}][{scaled}]overlay=x=W-w-78:y=190:enable='between(t,{start:.3f},{end:.3f})'[{nxt}]")
-        current=nxt
-        cursor=end
-    safe_srt=str(srt_path).replace("\\","/").replace(":",r"\\:")
-    chains.append(f"[{current}]subtitles='{safe_srt}':force_style='FontName=DejaVu Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00101010,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=100,Bold=1'[vout]")
+def build_sticker_inputs(story, durations):
+    overlays = []
+    cursor = 0.0
+    sticker_number = 0
+
+    for scene_index, scene in enumerate(story.get("scenes", [])):
+        duration = durations[scene_index]
+        narration = str(scene.get("narration", "")).strip()
+
+        sentences = [
+            part.strip()
+            for part in re.split(r"(?<=[.!?])\s+", narration)
+            if part.strip()
+        ]
+
+        if not sentences:
+            sentences = [narration or ""]
+
+        word_counts = [max(1, len(sentence.split())) for sentence in sentences]
+        total_words = sum(word_counts)
+        scene_start = cursor
+
+        for sentence, word_count in zip(sentences, word_counts):
+            sticker_number += 1
+
+            sentence_duration = duration * word_count / total_words
+            start = cursor
+            end = cursor + sentence_duration
+
+            icon = detect_sticker_icon(
+                sentence,
+                scene.get("sticker_icon", "generic")
+            )
+
+            path = WORK / f"sticker_{sticker_number:03d}.png"
+            create_sticker_png(icon, path)
+
+            overlays.append({
+                "path": path,
+                "start": start,
+                "end": end
+            })
+
+            cursor = end
+
+        cursor = scene_start + duration
+
+    return overlays
+
+
+def build_final_filter(overlays, srt_path):
+    chains = []
+    current = "0:v"
+
+    for i, sticker in enumerate(overlays, 1):
+        nxt = f"ov{i}"
+        scaled = f"sticker{i}"
+
+        chains.append(
+            f"[{i+1}:v]scale=148:148[{scaled}]"
+        )
+
+        chains.append(
+            f"[{current}][{scaled}]"
+            f"overlay=x=(W-w)/2:y=(H-h)/2:"
+            f"enable='between(t,{sticker['start']:.3f},{sticker['end']:.3f})'"
+            f"[{nxt}]"
+        )
+
+        current = nxt
+
+    safe_srt = str(srt_path).replace("\\", "/").replace(":", r"\\:")
+
+    chains.append(
+        f"[{current}]subtitles='{safe_srt}':"
+        "force_style='FontName=DejaVu Sans,FontSize=18,"
+        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00101010,"
+        "BorderStyle=1,Outline=3,Shadow=1,Alignment=2,"
+        "MarginV=100,Bold=1'[vout]"
+    )
+
     return ";".join(chains)
 
 def main():
@@ -835,13 +927,17 @@ def main():
     print("5/7 Altyazı hazırlanıyor...")
     srt_path = WORK / "subtitles.srt"
     write_subtitles(scene_texts, durations, srt_path)
-    sticker_paths = build_sticker_inputs(story)
-    final_filter = build_final_filter(story, durations, srt_path)
+    sticker_overlays = build_sticker_inputs(story, durations)
+    final_filter = build_final_filter(sticker_overlays, srt_path)
     final_video = OUT / "video.mp4"
     print("6/7 Final video oluşturuluyor (şeffaf PNG simgeleri ve altyazı eşzamanlı)...")
     cmd = ["ffmpeg", "-y", "-i", str(silent_video), "-i", str(narration)]
-    for sticker_path in sticker_paths:
-        cmd += ["-loop", "1", "-framerate", str(FPS), "-i", str(sticker_path)]
+    for sticker in sticker_overlays:
+    cmd += [
+        "-loop", "1",
+        "-framerate", str(FPS),
+        "-i", str(sticker["path"])
+    ]
     cmd += ["-filter_complex", final_filter, "-map", "[vout]", "-map", "1:a:0", "-t", f"{total:.3f}",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final_video)]
