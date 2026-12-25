@@ -165,8 +165,8 @@ Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici bir konu se
 ÜSLUP: Eski makarna ve pizza hikâyelerimizdeki gibi hikâye anlat. İlk cümlede güçlü bir merak kancası kur; mümkünse şaşırtıcı bir soru, küçük bir mizah veya ters köşe kullan. Sonra olayları doğal bir akışla anlat; kısa, konuşma diline yakın cümleler kur. Uygun yerlerde hafif ve zekice espri ekle ama tarihi bilgiyi komedi uğruna çarpıtma. İzleyiciye doğrudan seslenebilirsin. Son cümle akılda kalıcı, eğlenceli veya şaşırtıcı bir kapanış olsun. Yapay, klişe ve sürekli "Peki, hiç düşündünüz mü?" gibi tekrar eden girişlerden kaçın.
 DOĞRULUK: Uydurma tarih, kişi, alıntı, olay veya URL üretme. Emin olunmayan bilgiyi kesin yazma; efsane ile tarihsel kanıtı birbirinden ayır. Birden fazla görüş varsa bunu kısa ve doğal biçimde belirt.
 Yalnızca JSON ver. Şema:
-{"title":"...","description":"...","research_queries":["specific English query 1","specific English query 2","specific English query 3","specific English query 4"],"scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
-Kurallar: Tam 5 veya 6 sahne; toplam anlatım 75-95 Türkçe kelime. 5 sahnede sahne başına 15-18, 6 sahnede 13-15 kelime hedefle. Her sahne bir öncekinin devamı gibi aksın; kopuk bilgi listesi oluşturma. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahne tek bir tarihsel olguya odaklansın; emin olunmayan ayrıntıları kesin bilgi gibi sunma. research_queries alanında köken/erken tarih, tarihsel kayıtlar, yayılma-kültür ve müze/üniversite/arşiv odaklı dört özgül İngilizce arama sorgusu üret. Sahne başına tek, anlatımla doğrudan ilgili görsel fikir. Arama terimleri İngilizce ve somut olsun. En az 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; URL uydurma. Kaynaklar yalnızca araştırma adayıdır; otomatik içerik doğrulaması yapılmayacak ve doğrulanmış kaynak gibi sunulmayacaktır. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
+{"title":"...","description":"...","research_queries":["specific English query 1","specific English query 2","specific English query 3","specific English query 4"],"scenes":[{"narration":"...","video_query":"3-6 concrete English keywords for the exact scene subject and action","image_query":"specific English image phrase","visual_keywords":["specific subject","specific action","historical setting"],"sticker_icon":"one icon category: pasta,pizza,tomato,wheat,bread,pot,fire,ship,map,spice,cheese,fish,egg,coffee,generic","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
+Kurallar: Tam 5 veya 6 sahne; toplam anlatım 75-95 Türkçe kelime. 5 sahnede sahne başına 15-18, 6 sahnede 13-15 kelime hedefle. Her sahne bir öncekinin devamı gibi aksın; kopuk bilgi listesi oluşturma. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahne tek bir tarihsel olguya odaklansın; emin olunmayan ayrıntıları kesin bilgi gibi sunma. research_queries alanında köken/erken tarih, tarihsel kayıtlar, yayılma-kültür ve müze/üniversite/arşiv odaklı dört özgül İngilizce arama sorgusu üret. Sahne başına tek, anlatımla doğrudan ilgili görsel fikir. video_query ve visual_keywords için yalnızca o sahnede anlatılan somut nesneyi, kişiyi, yeri ve eylemi tarif et. Genel kelimeler (food, cooking, history, culture, kitchen, delicious, video) tek başına yeterli değildir. Örneğin konu 18. yüzyıl Napoli pizzacısıysa modern pizza yakın planı değil, Naples street bakery, wood fired oven, historical pizza maker gibi sahneye özgü terimler kullan. Dikey 9:16 portre çekim, geniş veya orta plan, konuyu çevresiyle gösteren doğal kadraj ara; aşırı yakın plan, makro, yalnızca yemek dokusu, kadrajı dolduran yakın çekim ve kesilmiş nesne isteme. Her sahne için 3-6 anahtar kelime üret ve sahnenin konusunu temsil eden sticker_icon kategorisini seç (pasta,pizza,tomato,wheat,bread,pot,fire,ship,map,spice,cheese,fish,egg,coffee,generic). Ekranda hiçbir yazılı etiket, başlık veya metinli sticker gösterme; yalnızca şeffaf arka planlı küçük resim/simge kullanılacak. En az 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; URL uydurma. Kaynaklar yalnızca araştırma adayıdır; otomatik içerik doğrulaması yapılmayacak ve doğrulanmış kaynak gibi sunulmayacaktır. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
     story = gemini_json(prompt)
     scenes = story.get("scenes") if isinstance(story, dict) else None
     if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
@@ -175,6 +175,10 @@ Kurallar: Tam 5 veya 6 sahne; toplam anlatım 75-95 Türkçe kelime. 5 sahnede s
         if not scene.get("narration") or not scene.get("image_query"):
             raise RuntimeError(f"{i}. sahnede anlatım veya image_query eksik.")
         scene.setdefault("video_query", scene["image_query"])
+        scene.setdefault("visual_keywords", [])
+        scene.setdefault("sticker_icon", "generic")
+        if scene.get("sticker_icon") not in {"pasta", "pizza", "tomato", "wheat", "bread", "pot", "fire", "ship", "map", "spice", "cheese", "fish", "egg", "coffee", "generic"}:
+            scene["sticker_icon"] = "generic"
         scene.setdefault("camera", "push-in")
     return story
 
@@ -214,13 +218,68 @@ def commons_search(query, limit=20):
     return list(r.json().get("query", {}).get("pages", {}).values())
 
 
+SEARCH_STOPWORDS = {
+    "the", "and", "for", "with", "from", "into", "during", "historical", "history",
+    "traditional", "food", "video", "footage", "4k", "vertical", "portrait", "wide", "shot",
+    "scene", "old", "ancient", "famous", "delicious", "close", "up", "macro"
+}
+
+
+def search_tokens(value):
+    words = re.findall(r"[a-z0-9]+", str(value or "").lower())
+    return {w for w in words if len(w) >= 3 and w not in SEARCH_STOPWORDS}
+
+
+def scene_search_queries(scene):
+    query = str(scene.get("video_query") or scene.get("image_query") or "").strip()
+    keywords = scene.get("visual_keywords") or []
+    if isinstance(keywords, str):
+        keywords = re.split(r"[,;|]", keywords)
+    keywords = [re.sub(r"\s+", " ", str(x)).strip() for x in keywords if str(x).strip()]
+    candidates = [query]
+    if keywords:
+        candidates.append(" ".join(keywords[:4]))
+        candidates.extend(keywords[:3])
+    # Remove generic production words but preserve the exact subject/action phrase.
+    compact = re.sub(r"\b(4k|vertical|portrait|wide shot|video footage|historical footage)\b", " ", query, flags=re.I)
+    compact = re.sub(r"\s+", " ", compact).strip(" ,-")
+    if compact and compact.casefold() != query.casefold():
+        candidates.append(compact)
+    out, seen = [], set()
+    for item in candidates:
+        item = item.strip(" ,-")
+        key = item.casefold()
+        if item and key not in seen:
+            seen.add(key)
+            out.append(item[:140])
+    return out[:5]
+
+
+def relevance_score(metadata_text, queries):
+    haystack = search_tokens(metadata_text)
+    if not haystack:
+        return 0.0
+    best = 0.0
+    for query in queries:
+        tokens = search_tokens(query)
+        if len(tokens) < 2:
+            continue
+        overlap = tokens & haystack
+        # En az iki konu kelimesi eşleşmeli; tek kelimelik genel eşleşmeler reddedilir.
+        ratio = len(overlap) / len(tokens)
+        score = ratio * 100 + min(len(overlap), 4) * 5
+        if len(overlap) < 2:
+            score = 0
+        best = max(best, score)
+    return best
+
+
 def search_variants(query):
     query = str(query or "").strip()
     if not query:
         return []
-    items = [query, f"{query} historical", f"{query} history", f"{query} traditional"]
-    items.append(f"{query} food")
-    return list(dict.fromkeys(x.strip() for x in items if x.strip()))
+    # Avoid broad suffixes such as "food" that return unrelated clips.
+    return [query]
 
 
 def download_stream(url, path, max_bytes, expected_prefix=None):
@@ -294,15 +353,18 @@ def choose_commons_image(query, index):
     raise RuntimeError(f"Uygun lisanslı Wikimedia görseli bulunamadı: {query}")
 
 
-def download_commons_video(query, index):
+def download_commons_video(scene, index):
+    queries = scene_search_queries(scene)
     seen = set()
-    for q in search_variants(query):
+    for q in queries:
         try:
             for candidate in commons_search(q):
                 title = candidate.get("title", "")
                 if not title or title in seen:
                     continue
                 seen.add(title)
+                if relevance_score(title, queries) < 40:
+                    continue
                 try:
                     info = (candidate.get("imageinfo") or [{}])[0]
                     metadata = info.get("extmetadata", {})
@@ -319,8 +381,17 @@ def download_commons_video(query, index):
                         ext = ".webm" if "webm" in mime else ".mp4"
                     path = WORK / f"commons_{index}_{len(seen)}{ext}"
                     download_stream(url, path, MAX_CLIP_BYTES)
-                    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(path)], capture_output=True, text=True, timeout=30)
-                    if probe.returncode or float(probe.stdout.strip() or 0) <= 0:
+                    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height:format=duration", "-of", "json", str(path)], capture_output=True, text=True, timeout=30)
+                    probe_data = json.loads(probe.stdout) if probe.returncode == 0 else {}
+                    video_stream = next((x for x in probe_data.get("streams", []) if x.get("width") and x.get("height")), None)
+                    if not video_stream:
+                        path.unlink(missing_ok=True)
+                        continue
+                    clip_w, clip_h = int(video_stream["width"]), int(video_stream["height"])
+                    clip_ratio = clip_w / max(clip_h, 1)
+                    clip_duration = float(probe_data.get("format", {}).get("duration", 0) or 0)
+                    # Yatay veya aşırı dar dosyaları seçme; 9:16'ya yakın portre videoları tercih et.
+                    if clip_duration <= 0 or clip_w < 360 or clip_h < 640 or not 0.45 <= clip_ratio <= 0.85:
                         path.unlink(missing_ok=True)
                         continue
                     page_url = "https://commons.wikimedia.org/wiki/" + title.replace(" ", "_")
@@ -337,9 +408,13 @@ def download_commons_video(query, index):
 def video_quality_score(width, height, duration=0):
     width, height = int(width or 0), int(height or 0)
     duration = float(duration or 0)
-    if width < 480 or height < 640:
+    if width < 480 or height < 800:
         return -1
-    ratio_score = max(0, 100 - abs(width / max(height, 1) - 9 / 16) * 100)
+    ratio = width / max(height, 1)
+    # Yatay ve aşırı dar videoları ele; dikey kadrajı olmayan klipleri seçme.
+    if not 0.45 <= ratio <= 0.85:
+        return -1
+    ratio_score = max(0, 100 - abs(ratio - 9 / 16) * 180)
     resolution_score = min(width * height / (1080 * 1920) * 100, 100)
     duration_score = 40 if 5 <= duration <= 60 else 20 if 2 <= duration <= 120 else 0
     return ratio_score * .35 + resolution_score * .45 + duration_score * .20
@@ -361,29 +436,40 @@ def download_video_file(url, output_path):
         return False
 
 
-def search_pexels_video(query, index):
+def search_pexels_video(scene, index):
     if not PEXELS_API_KEY:
         return None
-    for q in [query, re.sub(r"\b(historical|history|footage|video|4k)\b", "", query, flags=re.I).strip()]:
-        if not q:
-            continue
+    queries = scene_search_queries(scene)
+    ranked = []
+    for q in queries:
         try:
-            r = SESSION.get("https://api.pexels.com/v1/videos/search", headers={"Authorization": PEXELS_API_KEY}, params={"query": q, "orientation": "portrait", "size": "medium", "per_page": 15}, timeout=(20, 45))
+            r = SESSION.get("https://api.pexels.com/v1/videos/search", headers={"Authorization": PEXELS_API_KEY}, params={"query": q, "orientation": "portrait", "size": "medium", "per_page": 20}, timeout=(20, 45))
             r.raise_for_status()
-            ranked = []
             for video in r.json().get("videos", []):
+                metadata = " ".join([str(video.get("url", "")), str(video.get("user", {}).get("name", "")), str(video.get("id", ""))])
+                rel = relevance_score(metadata, queries)
+                if rel < 40:
+                    continue
                 for f in video.get("video_files", []):
-                    score = video_quality_score(f.get("width"), f.get("height"), video.get("duration"))
-                    if score >= 30 and f.get("link") and f.get("file_type") == "video/mp4":
-                        ranked.append((score, video, f))
-            for score, video, f in sorted(ranked, key=lambda x: x[0], reverse=True)[:6]:
-                path = WORK / f"pexels_{index}_{video.get('id')}.mp4"
-                if download_video_file(f["link"], path):
-                    user = video.get("user", {}).get("name", "Belirtilmemiş")
-                    credit = f"Pexels | Katkı sağlayan: {user} | Video: {video.get('url', '')} | https://www.pexels.com"
-                    return path, credit
+                    quality = video_quality_score(f.get("width"), f.get("height"), video.get("duration"))
+                    if quality >= 30 and f.get("link") and f.get("file_type") == "video/mp4":
+                        ranked.append((rel * 0.65 + quality * 0.35, video, f))
         except Exception as exc:
-            print(f"Pexels araması başarısız: {exc}")
+            print(f"Pexels araması başarısız ({q}): {exc}")
+    seen, ordered = set(), []
+    for score, video, f in sorted(ranked, key=lambda x: x[0], reverse=True):
+        vid = video.get("id")
+        if vid in seen:
+            continue
+        seen.add(vid)
+        ordered.append((score, video, f))
+    for score, video, f in ordered[:8]:
+        path = WORK / f"pexels_{index}_{video.get('id')}.mp4"
+        if download_video_file(f["link"], path):
+            user = video.get("user", {}).get("name", "Belirtilmemiş")
+            credit = f"Pexels | Katkı sağlayan: {user} | Video: {video.get('url', '')} | https://www.pexels.com"
+            print(f"Pexels aday alaka puanı: {score:.1f}")
+            return path, credit
     return None
 
 
@@ -409,34 +495,45 @@ def search_pixabay_cached(query):
     return data
 
 
-def search_pixabay_video(query, index):
+def search_pixabay_video(scene, index):
     if not PIXABAY_API_KEY:
         return None
-    for q in [query, re.sub(r"\b(historical|history|footage|video|4k)\b", "", query, flags=re.I).strip()]:
-        if not q:
-            continue
+    queries = scene_search_queries(scene)
+    ranked = []
+    for q in queries:
         try:
             data = search_pixabay_cached(q)
-            ranked = []
             for video in data.get("hits", []):
+                metadata = " ".join([str(video.get("tags", "")), str(video.get("pageURL", "")), str(video.get("user", ""))])
+                rel = relevance_score(metadata, queries)
+                if rel < 40:
+                    continue
                 for quality, f in video.get("videos", {}).items():
-                    score = video_quality_score(f.get("width"), f.get("height"), video.get("duration"))
-                    if score >= 30 and f.get("url"):
-                        ranked.append((score, video, quality, f))
-            for score, video, quality, f in sorted(ranked, key=lambda x: x[0], reverse=True)[:6]:
-                path = WORK / f"pixabay_{index}_{video.get('id')}.mp4"
-                if download_video_file(f["url"], path):
-                    credit = f"Pixabay | Katkı sağlayan: {video.get('user', 'Belirtilmemiş')} | Video: {video.get('pageURL', '')} | https://pixabay.com"
-                    return path, credit
+                    qscore = video_quality_score(f.get("width"), f.get("height"), video.get("duration"))
+                    if qscore >= 30 and f.get("url"):
+                        ranked.append((rel * 0.65 + qscore * 0.35, video, quality, f))
         except Exception as exc:
-            print(f"Pixabay araması başarısız: {exc}")
+            print(f"Pixabay araması başarısız ({q}): {exc}")
+    seen, ordered = set(), []
+    for score, video, quality, f in sorted(ranked, key=lambda x: x[0], reverse=True):
+        vid = video.get("id")
+        if vid in seen:
+            continue
+        seen.add(vid)
+        ordered.append((score, video, quality, f))
+    for score, video, quality, f in ordered[:8]:
+        path = WORK / f"pixabay_{index}_{video.get('id')}.mp4"
+        if download_video_file(f["url"], path):
+            credit = f"Pixabay | Katkı sağlayan: {video.get('user', 'Belirtilmemiş')} | Video: {video.get('pageURL', '')} | https://pixabay.com"
+            print(f"Pixabay aday alaka puanı: {score:.1f}")
+            return path, credit
     return None
 
 
-def download_stock_video(query, index):
+def download_stock_video(scene, index):
     for name, func in (("Pexels", search_pexels_video), ("Pixabay", search_pixabay_video)):
-        print(f"{name} stok video kaynağı deneniyor...")
-        result = func(query, index)
+        print(f"{name} stok video kaynağı deneniyor; sahneye uygunluk puanlanacak...")
+        result = func(scene, index)
         if result:
             return result
     return None
@@ -444,10 +541,22 @@ def download_stock_video(query, index):
 
 # ---------------- Video/audio assembly ----------------
 def make_scene_from_clip(clip_path, output_path, duration):
-    vf = (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},fps={FPS},"
-          f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,fade=t=in:st=0:d=0.22,"
-          f"fade=t=out:st={max(0, duration - .28):.3f}:d=0.25,format=yuv420p")
-    run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(clip_path), "-vf", vf, "-t", f"{duration:.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(output_path)])
+    # Ön planın tamamını koru; boş alanları aynı videonun bulanık arka planıyla doldur.
+    # Böylece yatay bir klip dikey ekrana zorla kırpılmaz ve ana görüntü yakınlaştırılmaz.
+    fade_out_start = max(0, duration - .28)
+    filter_complex = (
+        f"[0:v]split=2[bg][fg];"
+        f"[bg]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+        f"crop={WIDTH}:{HEIGHT},gblur=sigma=28[background];"
+        f"[fg]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease[foreground];"
+        f"[background][foreground]overlay=(W-w)/2:(H-h)/2, fps={FPS},"
+        f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
+        f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_start:.3f}:d=0.25,"
+        f"format=yuv420p[v]"
+    )
+    run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(clip_path), "-filter_complex", filter_complex,
+         "-map", "[v]", "-t", f"{duration:.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast",
+         "-crf", "23", "-pix_fmt", "yuv420p", str(output_path)])
 
 
 def make_voice(text, output_path):
@@ -557,6 +666,100 @@ def make_description(story, credits, sources, research_report):
     return "\n".join(lines).strip() + "\n"
 
 
+
+def create_sticker_png(icon_name, output_path):
+    """Create an original small transparent PNG icon. No text, no external assets."""
+    from PIL import Image, ImageDraw
+    image = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    d = ImageDraw.Draw(image)
+    d.ellipse((16, 16, 240, 240), fill=(255,255,255,250), outline=(255,255,255,255), width=7)
+    d.ellipse((29, 29, 227, 227), fill=(32,45,63,248), outline=(210,220,230,255), width=4)
+    name = str(icon_name or "generic").lower().strip()
+    gold=(248,188,67,255); red=(220,70,60,255); green=(83,165,99,255)
+    cream=(255,229,174,255); brown=(135,83,49,255); blue=(83,157,215,255)
+    white=(255,255,255,255); dark=(58,43,35,255)
+    def line(points, fill=white, width=9): d.line(points, fill=fill, width=width, joint="curve")
+    if name == "pizza":
+        d.polygon([(128,54),(207,194),(49,194)], fill=gold, outline=white)
+        d.polygon([(128,76),(188,181),(68,181)], fill=cream, outline=red)
+        for x,y in [(119,128),(151,151),(103,163),(148,105)]: d.ellipse((x-9,y-9,x+9,y+9), fill=red)
+        line([(49,194),(207,194)], brown, 12)
+    elif name == "pasta":
+        d.ellipse((48,79,208,194), fill=cream, outline=white, width=8)
+        for j in range(5): line([(82,105+j*13),(174,92+j*13)], gold, 7)
+        d.ellipse((116,111,143,138), fill=red); d.ellipse((92,144,110,162), fill=green)
+    elif name == "tomato":
+        d.ellipse((60,72,196,208), fill=red, outline=white, width=7)
+        d.polygon([(128,86),(110,54),(130,72),(150,52),(143,85),(175,78),(146,101)], fill=green)
+    elif name == "wheat":
+        line([(128,210),(128,54)], gold, 9)
+        for y in (83,113,143,173):
+            d.ellipse((88,y-15,130,y+6), fill=gold, outline=white, width=3)
+            d.ellipse((126,y-27,168,y-6), fill=gold, outline=white, width=3)
+    elif name == "bread":
+        d.rounded_rectangle((49,91,207,190), radius=40, fill=gold, outline=white, width=8)
+        for x in (96,130,164): line([(x-8,112),(x+7,148)], brown, 7)
+    elif name in ("pot","coffee"):
+        d.rounded_rectangle((61,100,195,194), radius=24, fill=blue if name=="coffee" else red, outline=white, width=8)
+        line([(51,116),(205,116)], white, 9); line([(98,85),(158,85)], gold, 9); line([(128,59),(128,82)], white, 7)
+    elif name == "fire":
+        d.polygon([(128,43),(174,119),(158,185),(128,214),(85,182),(78,132)], fill=red, outline=white)
+        d.polygon([(128,110),(153,157),(128,189),(103,158)], fill=gold)
+    elif name == "ship":
+        d.polygon([(48,157),(208,157),(177,199),(79,199)], fill=brown, outline=white)
+        line([(128,54),(128,157)], white, 8)
+        d.polygon([(119,66),(119,143),(66,143)], fill=cream, outline=white)
+        d.polygon([(138,72),(138,145),(190,145)], fill=red, outline=white)
+    elif name == "map":
+        d.polygon([(49,76),(106,57),(154,78),(207,57),(207,188),(154,210),(106,188),(49,210)], fill=green, outline=white)
+        line([(106,59),(106,188)], white, 6); line([(154,78),(154,210)], white, 6)
+        d.ellipse((117,105,143,132), fill=red, outline=white, width=4)
+    elif name == "spice":
+        d.polygon([(72,101),(184,101),(165,194),(91,194)], fill=gold, outline=white)
+        d.ellipse((72,82,184,116), fill=red, outline=white, width=6)
+        for x,y in [(103,139),(132,157),(153,132)]: d.ellipse((x-7,y-7,x+7,y+7), fill=green)
+    elif name == "cheese":
+        d.polygon([(48,179),(77,87),(207,130),(207,190)], fill=gold, outline=white)
+        for x,y,r in [(110,136,10),(160,155,12),(87,164,7)]: d.ellipse((x-r,y-r,x+r,y+r), fill=cream)
+    elif name == "fish":
+        d.ellipse((60,91,188,178), fill=blue, outline=white, width=7)
+        d.polygon([(179,135),(218,91),(218,179)], fill=blue, outline=white)
+        d.ellipse((91,115,108,132), fill=white); d.ellipse((97,120,104,127), fill=dark)
+    elif name == "egg":
+        d.ellipse((80,53,176,207), fill=white, outline=white, width=7)
+        d.ellipse((105,112,151,160), fill=gold)
+    else:
+        d.ellipse((81,81,175,175), fill=gold, outline=white, width=8)
+        for x,y in [(128,48),(128,208),(48,128),(208,128)]: d.ellipse((x-7,y-7,x+7,y+7), fill=white)
+    image.save(output_path, "PNG", optimize=True)
+    return output_path
+
+
+def build_sticker_inputs(story):
+    paths=[]
+    for i, scene in enumerate(story.get("scenes", []), 1):
+        path=WORK / f"sticker_{i:02d}.png"
+        create_sticker_png(scene.get("sticker_icon", "generic"), path)
+        paths.append(path)
+    return paths
+
+
+def build_final_filter(story, durations, srt_path):
+    chains=[]
+    current="0:v"
+    cursor=0.0
+    for i, (scene, duration) in enumerate(zip(story.get("scenes", []), durations), 1):
+        nxt=f"ov{i}"
+        start,end=cursor,cursor+duration
+        scaled=f"sticker{i}"
+        chains.append(f"[{i+1}:v]scale=148:148[{scaled}]")
+        chains.append(f"[{current}][{scaled}]overlay=x=W-w-78:y=190:enable='between(t,{start:.3f},{end:.3f})'[{nxt}]")
+        current=nxt
+        cursor=end
+    safe_srt=str(srt_path).replace("\\","/").replace(":",r"\\:")
+    chains.append(f"[{current}]subtitles='{safe_srt}':force_style='FontName=DejaVu Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00101010,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=100,Bold=1'[vout]")
+    return ";".join(chains)
+
 def main():
     check_tools()
     for folder in (OUT, WORK):
@@ -588,9 +791,9 @@ def main():
         durations.append(duration)
         video_path = WORK / f"scene_{i:02d}.mp4"
 
-        clip_result = download_commons_video(scene.get("video_query") or scene["image_query"], i)
+        clip_result = download_commons_video(scene, i)
         if not clip_result:
-            clip_result = download_stock_video(scene.get("video_query") or scene["image_query"], i)
+            clip_result = download_stock_video(scene, i)
         if clip_result:
             clip_path, credit = clip_result
             make_scene_from_clip(clip_path, video_path, duration)
@@ -624,12 +827,17 @@ def main():
     print("5/7 Altyazı hazırlanıyor...")
     srt_path = WORK / "subtitles.srt"
     write_subtitles(scene_texts, durations, srt_path)
-    subtitle_filter = "subtitles=" + str(srt_path).replace("\\", "/").replace(":", r"\:") + ":force_style='FontName=DejaVu Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00101010,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=100,Bold=1'"
+    sticker_paths = build_sticker_inputs(story)
+    final_filter = build_final_filter(story, durations, srt_path)
     final_video = OUT / "video.mp4"
-    print("6/7 Final video oluşturuluyor...")
-    run(["ffmpeg", "-y", "-i", str(silent_video), "-i", str(narration), "-vf", subtitle_filter,
-         "-map", "0:v:0", "-map", "1:a:0", "-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "veryfast",
-         "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final_video)])
+    print("6/7 Final video oluşturuluyor (şeffaf PNG simgeleri ve altyazı eşzamanlı)...")
+    cmd = ["ffmpeg", "-y", "-i", str(silent_video), "-i", str(narration)]
+    for sticker_path in sticker_paths:
+        cmd += ["-loop", "1", "-framerate", str(FPS), "-i", str(sticker_path)]
+    cmd += ["-filter_complex", final_filter, "-map", "[vout]", "-map", "1:a:0", "-t", f"{total:.3f}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final_video)]
+    run(cmd)
 
     print("7/7 Açıklama ve kaynak dosyaları hazırlanıyor...")
     description = make_description(story, credits, sources, research_report)
