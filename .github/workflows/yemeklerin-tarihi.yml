@@ -9,10 +9,6 @@ on:
         type: string
         default: ''
 
-  # Otomatik zamanlama istenirse aşağıdaki schedule bölümünü açabilirsin.
-  # schedule:
-  #   - cron: '0 6 * * *' # Her gün 09:00 Türkiye saati
-
 permissions:
   contents: read
 
@@ -69,7 +65,7 @@ jobs:
           fi
           python -m pip install requests edge-tts pypdf
 
-      - name: Python dosyalarını sözdizimi açısından kontrol et
+      - name: Python dosyalarını kontrol et
         run: |
           python -m py_compile main.py research.py
 
