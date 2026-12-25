@@ -934,7 +934,7 @@ def main():
     cmd = ["ffmpeg", "-y", "-i", str(silent_video), "-i", str(narration)]
     
     for sticker in sticker_overlays:
-    cmd += [
+        cmd += [
         "-loop", "1",
         "-framerate", str(FPS),
         "-i", str(sticker["path"])
