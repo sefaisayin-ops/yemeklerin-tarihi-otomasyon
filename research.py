@@ -21,8 +21,8 @@ EUROPEANA = "https://api.europeana.eu/record/v2/search.json"
 TIMEOUT = (12, 35)
 MAX_PAGE_BYTES = 1_500_000
 MAX_PAGE_CHARS = 14_000
-MAX_CANDIDATES = 24
-MAX_SEARCH_QUERIES = 4
+MAX_CANDIDATES = 40
+MAX_SEARCH_QUERIES = 6
 MAX_VERIFIED_SOURCES = 6
 # Keep the original minimum source requirement and all claim thresholds unchanged.
 MIN_VERIFIED_SOURCES = 2
@@ -82,8 +82,14 @@ def _registrable_domain(url):
     parts = host.split(".")
     if len(parts) <= 2:
         return host
-    # Common multi-label public suffixes; avoids treating every UK university as one publisher.
-    if ".".join(parts[-2:]) in {"co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "edu.au", "co.nz", "com.br", "co.jp"}:
+    # Multi-label public suffixes. In particular, edu.tr/gov.tr must not
+    # collapse every Turkish university or public institution into one domain.
+    multi_label_suffixes = {
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "edu.au", "co.nz",
+        "com.br", "co.jp", "edu.tr", "gov.tr", "com.tr", "org.tr", "net.tr",
+        "bel.tr", "k12.tr", "pol.tr", "mil.tr", "av.tr", "dr.tr", "web.tr", "gen.tr",
+    }
+    if ".".join(parts[-2:]) in multi_label_suffixes:
         return ".".join(parts[-3:])
     return ".".join(parts[-2:])
 
@@ -108,17 +114,33 @@ def _request_json(session, url, params, headers=None):
 
 
 def _search_queries(story):
-    """Build four complementary, topic-focused searches for any food subject."""
+    """Use topic-specific English research phrases supplied with the story, plus fallbacks."""
     title = re.sub(r"\s+", " ", str(story.get("title", "")).strip())
     if not title:
         return []
-    queries = [
-        title,
-        f"{title} origin history",
-        f"{title} historical development traditional preparation",
-        f"{title} museum archive historical records",
-    ]
-    return list(dict.fromkeys(q for q in queries if q))[:MAX_SEARCH_QUERIES]
+
+    supplied = story.get("research_queries", [])
+    if isinstance(supplied, str):
+        supplied = [supplied]
+    queries = []
+    for item in supplied if isinstance(supplied, list) else []:
+        query = re.sub(r"\s+", " ", str(item or "")).strip()
+        if query and len(query) <= 180:
+            queries.append(query)
+
+    # Always retain the exact topic and a broad history fallback. The generated
+    # English queries improve discovery without relaxing the title/page relevance gate.
+    queries.extend([title, f"{title} origin history"])
+    unique = []
+    seen = set()
+    for query in queries:
+        key = query.casefold()
+        if key not in seen:
+            seen.add(key)
+            unique.append(query)
+        if len(unique) >= MAX_SEARCH_QUERIES:
+            break
+    return unique
 
 
 _TOPIC_STOPWORDS = {
@@ -779,7 +801,7 @@ MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
             "claims_not_passed": len(claim_report) - passed_claims,
             "scenes_final": len(story.get("scenes", [])),
         },
-        "method": "Topic-focused discovery across four search angles; Unicode-safe relevance filtering; up to six readable pages from distinct publisher domains; exact-quote-checked claim/source assessment; one bounded rewrite and re-verification",
+        "method": "Topic-specific multi-query discovery; Unicode-safe title and page relevance filtering; up to six readable pages from distinct registrable publisher domains; exact-quote-checked claim/source assessment; one bounded rewrite and re-verification",
         "score_note": "0-100 heuristic: institutional reputation 25, direct claim support 30, primary-source signal 20, author/publication metadata 10, independent corroboration 15; counter-evidence is penalized. Not a scientific truth probability.",
         "threshold": "High-importance claims require two independent supporting domains; medium/low claims require one. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
         "claims": claim_report,
