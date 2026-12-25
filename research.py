@@ -44,7 +44,7 @@ TIMEOUT = (12, 35)
 MAX_PAGE_BYTES = 8_000_000
 MAX_PAGE_CHARS = 14_000
 MAX_CANDIDATES = 40
-MAX_SEARCH_QUERIES = 6
+MAX_SEARCH_QUERIES = 12
 MAX_VERIFIED_SOURCES = 6
 # Keep the original minimum source requirement and all claim thresholds unchanged.
 MIN_VERIFIED_SOURCES = 2
