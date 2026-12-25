@@ -1280,7 +1280,7 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
         story,
         gemini_json
     )
-        relevant_candidate_count = len(screened_sources)
+    relevant_candidate_count = len(screened_sources)
 
     # En yüksek puanlı, birbirinden bağımsız en fazla 10 kaynağı tut.
     fetched = screened_sources[:MAX_VERIFIED_SOURCES]
