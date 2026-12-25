@@ -979,20 +979,20 @@ def main():
     speed_video = OUT / "video_125x.mp4"
 
     run([
-    "ffmpeg", "-y",
-    "-i", str(final_video),
-    "-filter_complex",
-    "[0:v]setpts=PTS/1.25[v];[0:a]atempo=1.25[a]",
-    "-map", "[v]",
-    "-map", "[a]",
-    "-c:v", "libx264",
-    "-preset", "veryfast",
-    "-crf", "22",
-    "-pix_fmt", "yuv420p",
-    "-c:a", "aac",
-    "-b:a", "192k",
-    "-movflags", "+faststart",
-    str(speed_video)
+        "ffmpeg", "-y",
+        "-i", str(final_video),
+        "-filter_complex",
+        "[0:v]setpts=PTS/1.25[v];[0:a]atempo=1.25[a]",
+        "-map", "[v]",
+        "-map", "[a]",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "22",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(speed_video)
     ])
 
     shutil.move(str(speed_video), str(final_video))
