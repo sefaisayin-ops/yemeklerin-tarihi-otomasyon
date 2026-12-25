@@ -677,11 +677,41 @@ def make_description(story, credits, sources, research_report):
 
 def create_sticker_png(icon_name, output_path):
     """Create an original small transparent PNG icon. No text, no external assets."""
-    from PIL import Image, ImageDraw
-    image = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-    d = ImageDraw.Draw(image)
-    d.ellipse((16, 16, 240, 240), fill=(255,255,255,250), outline=(255,255,255,255), width=7)
-    d.ellipse((29, 29, 227, 227), fill=(32,45,63,248), outline=(210,220,230,255), width=4)
+    from PIL import Image, ImageDraw, ImageFilter
+
+image = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+
+# Yumuşak gölge
+shadow = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+sd = ImageDraw.Draw(shadow)
+sd.rounded_rectangle(
+    (24, 31, 232, 229),
+    radius=48,
+    fill=(0, 0, 0, 105)
+)
+shadow = shadow.filter(ImageFilter.GaussianBlur(9))
+image.alpha_composite(shadow)
+
+d = ImageDraw.Draw(image)
+
+# Beyaz sticker konturu
+d.rounded_rectangle(
+    (17, 20, 239, 225),
+    radius=48,
+    fill=(255, 255, 255, 255)
+)
+
+# Renkli tasarım zemini
+d.rounded_rectangle(
+    (29, 32, 227, 213),
+    radius=39,
+    fill=(255, 237, 202, 255)
+)
+
+# Dekoratif renk parçaları
+d.ellipse((35, 42, 91, 98), fill=(255, 205, 104, 255))
+d.ellipse((174, 148, 224, 198), fill=(255, 185, 175, 255))
+d.ellipse((177, 38, 202, 63), fill=(135, 195, 157, 255))
     name = str(icon_name or "generic").lower().strip()
     gold=(248,188,67,255); red=(220,70,60,255); green=(83,165,99,255)
     cream=(255,229,174,255); brown=(135,83,49,255); blue=(83,157,215,255)
@@ -943,6 +973,31 @@ def main():
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final_video)]
     run(cmd)
+
+    print("6.5/7 Son video 1.25x hızlandırılıyor...")
+
+    speed_video = OUT / "video_125x.mp4"
+
+    run([
+    "ffmpeg", "-y",
+    "-i", str(final_video),
+    "-filter_complex",
+    "[0:v]setpts=PTS/1.25[v];[0:a]atempo=1.25[a]",
+    "-map", "[v]",
+    "-map", "[a]",
+    "-c:v", "libx264",
+    "-preset", "veryfast",
+    "-crf", "22",
+    "-pix_fmt", "yuv420p",
+    "-c:a", "aac",
+    "-b:a", "192k",
+    "-movflags", "+faststart",
+    str(speed_video)
+    ])
+
+    shutil.move(str(speed_video), str(final_video))
+
+    print("Video 1.25x hızda kaydedildi.")
 
     print("7/7 Açıklama ve kaynak dosyaları hazırlanıyor...")
     description = make_description(story, credits, sources, research_report)
