@@ -160,12 +160,13 @@ def gemini_json(prompt):
 
 
 def create_story():
-    prompt = """Sen Yemeklerin Tarihi adlı Türkçe kısa video kanalının araştırmacı senaristisin.
-Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici ve doğrulanabilir bir konu seç.
-Kesin olmayan bilgiyi kesin yazma; uydurma tarih, kişi, alıntı veya URL üretme.
+    prompt = """Sen Yemeklerin Tarihi adlı Türkçe kısa video kanalının eğlenceli, merak uyandıran senaristisin.
+Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici bir konu seç. Anlatım, izleyiciye sohbet ediyormuş gibi sıcak, akıcı, esprili ve şaşırtıcı olsun; ansiklopedi, ders kitabı veya belgesel spikeri gibi kuru anlatma.
+ÜSLUP: Eski makarna ve pizza hikâyelerimizdeki gibi hikâye anlat. İlk cümlede güçlü bir merak kancası kur; mümkünse şaşırtıcı bir soru, küçük bir mizah veya ters köşe kullan. Sonra olayları doğal bir akışla anlat; kısa, konuşma diline yakın cümleler kur. Uygun yerlerde hafif ve zekice espri ekle ama tarihi bilgiyi komedi uğruna çarpıtma. İzleyiciye doğrudan seslenebilirsin. Son cümle akılda kalıcı, eğlenceli veya şaşırtıcı bir kapanış olsun. Yapay, klişe ve sürekli "Peki, hiç düşündünüz mü?" gibi tekrar eden girişlerden kaçın.
+DOĞRULUK: Uydurma tarih, kişi, alıntı, olay veya URL üretme. Emin olunmayan bilgiyi kesin yazma; efsane ile tarihsel kanıtı birbirinden ayır. Birden fazla görüş varsa bunu kısa ve doğal biçimde belirt.
 Yalnızca JSON ver. Şema:
 {"title":"...","description":"...","research_queries":["specific English query 1","specific English query 2","specific English query 3","specific English query 4"],"scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
-Kurallar: Tam 5 veya 6 sahne; toplam anlatım 75-95 Türkçe kelime. 5 sahnede sahne başına 15-18, 6 sahnede 13-15 kelime hedefle. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahne tek bir tarihsel olguya odaklansın; emin olunmayan ayrıntıları kesin bilgi gibi sunma. research_queries alanında köken/erken tarih, tarihsel kayıtlar, yayılma-kültür ve müze/üniversite/arşiv odaklı dört özgül İngilizce arama sorgusu üret. Sahne başına tek görsel fikir. Arama terimleri İngilizce ve somut olsun. En az 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; URL uydurma. Kaynaklar yalnızca araştırma adayıdır; otomatik içerik doğrulaması yapılmayacak ve doğrulanmış kaynak gibi sunulmayacaktır. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
+Kurallar: Tam 5 veya 6 sahne; toplam anlatım 75-95 Türkçe kelime. 5 sahnede sahne başına 15-18, 6 sahnede 13-15 kelime hedefle. Her sahne bir öncekinin devamı gibi aksın; kopuk bilgi listesi oluşturma. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahne tek bir tarihsel olguya odaklansın; emin olunmayan ayrıntıları kesin bilgi gibi sunma. research_queries alanında köken/erken tarih, tarihsel kayıtlar, yayılma-kültür ve müze/üniversite/arşiv odaklı dört özgül İngilizce arama sorgusu üret. Sahne başına tek, anlatımla doğrudan ilgili görsel fikir. Arama terimleri İngilizce ve somut olsun. En az 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; URL uydurma. Kaynaklar yalnızca araştırma adayıdır; otomatik içerik doğrulaması yapılmayacak ve doğrulanmış kaynak gibi sunulmayacaktır. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
     story = gemini_json(prompt)
     scenes = story.get("scenes") if isinstance(story, dict) else None
     if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
@@ -214,48 +215,11 @@ def commons_search(query, limit=20):
 
 
 def search_variants(query):
-    """Önce sahneye özgü, sonra daha geniş ama ilişkili Commons aramaları yap."""
-    query = re.sub(r"\s+", " ", str(query or "")).strip(" -_")
+    query = str(query or "").strip()
     if not query:
         return []
-
-    items = [
-        query,
-        f"{query} historical",
-        f"{query} history",
-        f"{query} traditional",
-        f"{query} food",
-    ]
-
-    # Çok uzun Gemini sorgularını daha kısa, aranabilir ifadelere indir.
-    cleaned = re.sub(
-        r"\b(the|a|an|of|with|and|in|on|for|photo|photograph|picture|image|4k|高清)\b",
-        " ", query, flags=re.I
-    )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    if cleaned and cleaned.lower() != query.lower():
-        items.extend([cleaned, f"{cleaned} historical", f"{cleaned} illustration"])
-
-    # Örnek: 'historic manuscript illustration of traveler' gibi sorgularda
-    # ana nesne ve tarihsel bağlam ayrı ayrı aranır.
-    words = [w for w in re.findall(r"[a-zA-Z][a-zA-Z-]{2,}", cleaned or query)
-             if w.lower() not in {"historic", "historical", "illustration", "traditional", "ancient"}]
-    if words:
-        items.append(" ".join(words[-3:]))
-        items.append(words[-1])
-
-    lower = query.lower()
-    if any(term in lower for term in ("manuscript", "traveler", "traveller", "book", "scribe")):
-        items.extend([
-            "historical manuscript",
-            "old manuscript illustration",
-            "medieval manuscript illustration",
-            "antique book illustration",
-            "historical travel illustration",
-        ])
-    elif any(term in lower for term in ("food", "meal", "cooking", "kitchen", "recipe", "dish")):
-        items.extend(["historical food illustration", "traditional cooking", "historic kitchen", "antique food illustration"])
-
+    items = [query, f"{query} historical", f"{query} history", f"{query} traditional"]
+    items.append(f"{query} food")
     return list(dict.fromkeys(x.strip() for x in items if x.strip()))
 
 
@@ -660,7 +624,7 @@ def main():
     print("5/7 Altyazı hazırlanıyor...")
     srt_path = WORK / "subtitles.srt"
     write_subtitles(scene_texts, durations, srt_path)
-    subtitle_filter = "subtitles=" + str(srt_path).replace("\\", "/").replace(":", r"\:") + ":force_style='FontName=DejaVu Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00101010,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=190,Bold=1'"
+    subtitle_filter = "subtitles=" + str(srt_path).replace("\\", "/").replace(":", r"\:") + ":force_style='FontName=DejaVu Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00101010,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=100,Bold=1'"
     final_video = OUT / "video.mp4"
     print("6/7 Final video oluşturuluyor...")
     run(["ffmpeg", "-y", "-i", str(silent_video), "-i", str(narration), "-vf", subtitle_filter,
