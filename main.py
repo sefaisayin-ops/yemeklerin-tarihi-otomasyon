@@ -4,7 +4,6 @@
 
 import asyncio
 import json
-import math
 import os
 import random
 import re
@@ -388,10 +387,8 @@ def download_commons_video(scene, index):
                         path.unlink(missing_ok=True)
                         continue
                     clip_w, clip_h = int(video_stream["width"]), int(video_stream["height"])
-                    clip_ratio = clip_w / max(clip_h, 1)
                     clip_duration = float(probe_data.get("format", {}).get("duration", 0) or 0)
-                    # Yatay veya aşırı dar dosyaları seçme; 9:16'ya yakın portre videoları tercih et.
-                    if clip_duration <= 0 or clip_w < 360 or clip_h < 640 or not 0.45 <= clip_ratio <= 0.85:
+                    if clip_duration <= 0 or min(clip_w, clip_h) < 240 or max(clip_w, clip_h) < 320:
                         path.unlink(missing_ok=True)
                         continue
                     page_url = "https://commons.wikimedia.org/wiki/" + title.replace(" ", "_")
@@ -405,9 +402,15 @@ def download_commons_video(scene, index):
 
 
 # ---------------- Stock video ----------------
-def video_quality_score(width, height, duration=0):
+def video_quality_score(width, height, duration=0, allow_any_orientation=False):
     width, height = int(width or 0), int(height or 0)
     duration = float(duration or 0)
+    if allow_any_orientation:
+        if width <= 0 or height <= 0:
+            return -1
+        resolution_score = min(width * height / (1080 * 1080) * 100, 100)
+        duration_score = 40 if 5 <= duration <= 60 else 20 if 2 <= duration <= 120 else 0
+        return resolution_score * .70 + duration_score * .30
     if width < 480 or height < 800:
         return -1
     ratio = width / max(height, 1)
@@ -499,35 +502,56 @@ def search_pixabay_video(scene, index):
     if not PIXABAY_API_KEY:
         return None
     queries = scene_search_queries(scene)
-    ranked = []
+    ranked, found_count = [], 0
     for q in queries:
         try:
             data = search_pixabay_cached(q)
-            for video in data.get("hits", []):
-                metadata = " ".join([str(video.get("tags", "")), str(video.get("pageURL", "")), str(video.get("user", ""))])
-                rel = relevance_score(metadata, queries)
-                if rel < 40:
+            hits = data.get("hits", [])
+            found_count += len(hits)
+            for video in hits:
+                tags = str(video.get("tags", ""))
+                rel, matched_tags = pixabay_relevance_score(tags, scene, queries)
+                if rel < 30:
                     continue
                 for quality, f in video.get("videos", {}).items():
-                    qscore = video_quality_score(f.get("width"), f.get("height"), video.get("duration"))
+                    qscore = video_quality_score(f.get("width"), f.get("height"), video.get("duration"), allow_any_orientation=True)
                     if qscore >= 30 and f.get("url"):
-                        ranked.append((rel * 0.65 + qscore * 0.35, video, quality, f))
+                        ranked.append((rel * 0.75 + qscore * 0.25, rel, qscore, matched_tags, video, quality, f))
         except Exception as exc:
             print(f"Pixabay araması başarısız ({q}): {exc}")
     seen, ordered = set(), []
-    for score, video, quality, f in sorted(ranked, key=lambda x: x[0], reverse=True):
+    for candidate in sorted(ranked, key=lambda x: x[0], reverse=True):
+        score, rel, qscore, matched_tags, video, quality, f = candidate
         vid = video.get("id")
         if vid in seen:
             continue
         seen.add(vid)
-        ordered.append((score, video, quality, f))
-    for score, video, quality, f in ordered[:8]:
+        ordered.append(candidate)
+    print(f"Pixabay: {found_count} sonuç bulundu; {len(ordered)} uygun, farklı video adayı puanlandı.")
+    for score, rel, qscore, matched_tags, video, quality, f in ordered[:10]:
         path = WORK / f"pixabay_{index}_{video.get('id')}.mp4"
         if download_video_file(f["url"], path):
             credit = f"Pixabay | Katkı sağlayan: {video.get('user', 'Belirtilmemiş')} | Video: {video.get('pageURL', '')} | https://pixabay.com"
-            print(f"Pixabay aday alaka puanı: {score:.1f}")
+            reason = ", ".join(matched_tags) if matched_tags else "sahne sorgusuyla eşleşme"
+            print(f"Pixabay seçimi: etiket eşleşmeleri [{reason}] | alaka {rel:.1f}, kalite {qscore:.1f}, toplam {score:.1f}.")
             return path, credit
     return None
+
+
+def pixabay_relevance_score(tags, scene, queries):
+    tag_tokens = search_tokens(tags)
+    keywords = scene.get("visual_keywords") or []
+    if isinstance(keywords, str):
+        keywords = re.split(r"[,;|]", keywords)
+    scene_tokens = set().union(*(search_tokens(keyword) for keyword in keywords)) if keywords else set()
+    matched_tags = sorted(scene_tokens & tag_tokens)
+    if scene_tokens:
+        tag_score = min(100, 100 * len(matched_tags) / len(scene_tokens) + min(len(matched_tags), 4) * 5)
+        query_score = relevance_score(tags, queries)
+        score = tag_score * .75 + query_score * .25
+    else:
+        score = relevance_score(tags, queries)
+    return score, matched_tags
 
 
 def download_stock_video(scene, index):
@@ -541,21 +565,14 @@ def download_stock_video(scene, index):
 
 # ---------------- Video/audio assembly ----------------
 def make_scene_from_clip(clip_path, output_path, duration):
-    # Ön planın tamamını koru; boş alanları aynı videonun bulanık arka planıyla doldur.
-    # Böylece yatay bir klip dikey ekrana zorla kırpılmaz ve ana görüntü yakınlaştırılmaz.
     fade_out_start = max(0, duration - .28)
-    filter_complex = (
-        f"[0:v]split=2[bg][fg];"
-        f"[bg]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
-        f"crop={WIDTH}:{HEIGHT},gblur=sigma=28[background];"
-        f"[fg]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease[foreground];"
-        f"[background][foreground]overlay=(W-w)/2:(H-h)/2, fps={FPS},"
-        f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
-        f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_start:.3f}:d=0.25,"
-        f"format=yuv420p[v]"
-    )
-    run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(clip_path), "-filter_complex", filter_complex,
-         "-map", "[v]", "-t", f"{duration:.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast",
+    vf = (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
+          f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,fps={FPS},"
+          f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,"
+          f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_start:.3f}:d=0.25,"
+          "format=yuv420p")
+    run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(clip_path), "-vf", vf,
+         "-t", f"{duration:.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast",
          "-crf", "23", "-pix_fmt", "yuv420p", str(output_path)])
 
 
@@ -599,18 +616,9 @@ def media_duration(path):
 
 
 def make_scene_video(image_path, output_path, duration, camera="push-in"):
-    frames = max(1, math.ceil(duration * FPS))
-    camera = str(camera or "push-in").lower()
-    if camera == "pull-out":
-        zoom = "max(1.12-on/1500,1.0)"
-    elif camera in ("pan-left", "pan-right"):
-        zoom = "1.10"
-    else:
-        zoom = "min(1+on/1500,1.12)"
-    xpos = "(iw-iw/zoom)*(1-on/900)" if camera == "pan-left" else "(iw-iw/zoom)*on/900" if camera == "pan-right" else "iw/2-(iw/zoom/2)"
     fade_out_start = max(0, duration - .28)
-    vf = (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},"
-          f"zoompan=z='{zoom}':d=1:x='{xpos}':y='ih/2-(ih/zoom/2)':s={WIDTH}x{HEIGHT}:fps={FPS},"
+    vf = (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
+          f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,fps={FPS},"
           f"trim=duration={duration:.3f},setpts=PTS-STARTPTS,fade=t=in:st=0:d=0.22,"
           f"fade=t=out:st={fade_out_start:.3f}:d=0.25,format=yuv420p")
     run(["ffmpeg", "-y", "-loop", "1", "-framerate", str(FPS), "-i", str(image_path), "-vf", vf, "-t", f"{duration:.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(output_path)])
