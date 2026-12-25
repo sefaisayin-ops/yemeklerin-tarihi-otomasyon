@@ -1189,7 +1189,9 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
     candidates.extend(discover_academic_sources(queries, session, mailto))
     candidates.extend(discover_internet_archive_sources(queries, session))
     candidates.extend(discover_europeana_sources(queries, session, europeana_key))
-        # Başlık filtresi bilerek yumuşatıldı.
+          before_filter = len(candidates)
+    relevant_candidate_count = len(candidates)
+          # Başlık filtresi bilerek yumuşatıldı.
     # Başlıkta yemek adı geçmese bile sayfanın metni değerli olabilir.
     candidates = _diverse_candidates(candidates, MAX_CANDIDATES)
     candidate_count = len(candidates)
@@ -1262,6 +1264,7 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
         story,
         gemini_json
     )
+        relevant_candidate_count = len(screened_sources)
 
     # En yüksek puanlı, birbirinden bağımsız en fazla 10 kaynağı tut.
     fetched = screened_sources[:MAX_VERIFIED_SOURCES]
@@ -1396,7 +1399,14 @@ KAYNAK METÄ°NLERÄ°:
             "claims_not_passed": len(claim_report) - passed_claims,
             "scenes_final": len(story.get("scenes", [])),
             "narration_word_count": final_word_count,
+                "base_score": s.get("base_score", 0),
+        "gemini_relevance": s.get("gemini_relevance", 0),
+        "gemini_reliability": s.get("gemini_reliability", 0),
+        "screen_score": s.get("screen_score", 0),
+        "gemini_quote": s.get("gemini_quote", ""),
+        "gemini_reason": s.get("gemini_reason", ""),
         },
+        
         "method": "Topic-specific multi-query discovery; food-topic plus historical-context filtering; OpenAlex rate-limit circuit-breaker; HTML/text-PDF extraction; up to six independent publisher domains; exact-quote-checked claim/source assessment; evidence-based rewrite/rebuild with full re-verification",
         "score_note": "0-100 heuristic: institutional reputation 25, direct claim support 30, primary-source signal 20, author/publication metadata 10, independent corroboration 15; counter-evidence is penalized. Not a scientific truth probability.",
         "threshold": "High-importance claims require two independent supporting domains; medium/low claims require one. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
