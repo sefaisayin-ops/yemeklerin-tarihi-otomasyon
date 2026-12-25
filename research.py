@@ -892,4 +892,3 @@ def research_story(story, gemini_json=None, session=None, mailto="", europeana_k
         ],
     }
     return story, references, report
-
