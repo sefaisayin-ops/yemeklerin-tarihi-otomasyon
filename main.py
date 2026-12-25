@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 import requests
 import edge_tts
-from research import research_and_verify
+from research import research_story
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "output"
@@ -93,54 +93,20 @@ def get_model_candidates():
 
 def extract_json(value):
     value = str(value or "").strip()
-
-    if not value:
-        raise ValueError("Gemini boş JSON cevabı döndürdü.")
-
-    value = re.sub(
-        r"^```(?:json)?\s*",
-        "",
-        value,
-        flags=re.I
-    )
-
+    value = re.sub(r"^```(?:json)?\s*", "", value, flags=re.I)
     value = re.sub(r"\s*```$", "", value)
-
-    # Önce cevabın tamamını dene.
     try:
         result = json.loads(value)
-
         if isinstance(result, dict):
             return result
-
     except json.JSONDecodeError:
         pass
-
-    # JSON nesnesinin başlangıç ve bitişini bul.
-    start = value.find("{")
-    end = value.rfind("}")
-
-    if start < 0 or end <= start:
-        raise ValueError(
-            "Gemini cevabında JSON nesnesi bulunamadı."
-        )
-
-    candidate = value[start:end + 1]
-
-    try:
-        result = json.loads(candidate)
-
+    start, end = value.find("{"), value.rfind("}")
+    if start >= 0 and end > start:
+        result = json.loads(value[start:end + 1])
         if isinstance(result, dict):
             return result
-
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            "Gemini JSON biçimi geçersiz: "
-            f"satır {exc.lineno}, sütun {exc.colno}. "
-            f"Hata: {exc.msg}"
-        ) from exc
-
-    raise ValueError("Gemini geçerli JSON nesnesi üretmedi.")
+    raise ValueError("Gemini geçerli JSON üretmedi.")
 
 
 def gemini_json(prompt):
@@ -199,7 +165,7 @@ Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici ve doğrula
 Kesin olmayan bilgiyi kesin yazma; uydurma tarih, kişi, alıntı veya URL üretme.
 Yalnızca JSON ver. Şema:
 {"title":"...","description":"...","research_queries":["specific English query 1","specific English query 2","specific English query 3","specific English query 4"],"scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
-Kurallar: Tam 5 veya 6 sahne; toplam anlatım 75-95 Türkçe kelime. 5 sahnede sahne başına 15-18, 6 sahnede 13-15 kelime hedefle. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahne tek, kaynakla doğrulanabilir tarihsel olgu anlatsın. research_queries alanında köken/erken tarih, tarihsel kayıtlar, yayılma-kültür ve müze/üniversite/arşiv odaklı dört özgül İngilizce arama sorgusu üret. Sahne başına tek görsel fikir. Arama terimleri İngilizce ve somut olsun. En az 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
+Kurallar: Tam 5 veya 6 sahne; toplam anlatım 75-95 Türkçe kelime. 5 sahnede sahne başına 15-18, 6 sahnede 13-15 kelime hedefle. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahne tek bir tarihsel olguya odaklansın; emin olunmayan ayrıntıları kesin bilgi gibi sunma. research_queries alanında köken/erken tarih, tarihsel kayıtlar, yayılma-kültür ve müze/üniversite/arşiv odaklı dört özgül İngilizce arama sorgusu üret. Sahne başına tek görsel fikir. Arama terimleri İngilizce ve somut olsun. En az 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; URL uydurma. Kaynaklar yalnızca araştırma adayıdır; otomatik içerik doğrulaması yapılmayacak ve doğrulanmış kaynak gibi sunulmayacaktır. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
     story = gemini_json(prompt)
     scenes = story.get("scenes") if isinstance(story, dict) else None
     if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
@@ -566,17 +532,26 @@ def write_subtitles(scene_texts, durations, path):
 
 
 def make_description(story, credits, sources, research_report):
-    lines = [str(story.get("description", "")).strip(), "", "GÖRSEL/VİDEO KAYNAKLARI:"]
+    lines = [str(story.get("description", "")).strip(), "",
+             "BİLGİLENDİRME:",
+             "Bu videodaki bilgiler, çeşitli tarihsel anlatılar ve mevcut araştırmalardan yararlanılarak hazırlanmıştır. Tarihsel bilgiler zaman içinde değişebilir ve bazı konularda farklı görüşler bulunabilir. İçerik genel bilgilendirme amacı taşır; tüm bilgilerin kesin olarak doğrulandığı veya bilimsel kesinlik taşıdığı iddia edilmemektedir.",
+             "Görseller temsilî amaçla kullanılmıştır. Görsel kaynakları ve lisans bilgileri aşağıda belirtilmiştir.",
+             "", "GÖRSEL/VİDEO KAYNAKLARI:"]
     for i, credit in enumerate(credits, 1):
         if isinstance(credit, dict):
             lines.append(f"{i}. {credit.get('title', 'Görsel')} — {credit.get('author', 'Belirtilmemiş')} — {credit.get('license', 'Belirtilmemiş')} — {credit.get('file_page', '')}")
         else:
             lines.append(f"{i}. {credit}")
-    lines += ["", "ARAŞTIRMA KAYNAKLARI:"]
-    for source in sources:
-        lines.append(f"- {source['title']} | Puan: {source['score']}/100 | İddia desteği: {source['support_count']} | {source['url']}")
-    lines += ["", "ARAŞTIRMA NOTU:", "Kaynak puanı sezgisel bir sıralama ölçüsüdür; bilimsel doğruluk garantisi değildir.",
-              "Araştırma sistemi kaynak sayfalarının metinlerini ve senaryodaki iddiaları karşılaştırmıştır. Kaynakların erişilebilir olması tek başına doğrulama sayılmamıştır.",
+    lines += ["", "ARAŞTIRMA İÇİN BULUNAN KAYNAK ADAYLARI (DOĞRULANMAMIŞ):"]
+    if sources:
+        for source in sources:
+            provider = source.get("provider", "Araştırma")
+            year = f" | Yıl: {source['year']}" if source.get("year") else ""
+            lines.append(f"- {source.get('title', 'Başlıksız kaynak')} | {provider}{year} | {source.get('url', '')}")
+    else:
+        lines.append("- Bu video için otomatik kaynak adayı bulunamadı.")
+    lines += ["", "ARAŞTIRMA NOTU:",
+              "Yukarıdaki bağlantılar araştırma sırasında bulunan kaynak adaylarıdır; sayfa içerikleri ve videodaki iddialar otomatik olarak doğrulanmamıştır.",
               "Altyazı zamanlaması kelime uzunluğuna göre yaklaşık dağıtılmıştır."]
     return "\n".join(lines).strip() + "\n"
 
@@ -593,8 +568,8 @@ def main():
     print("1/7 Gemini ile ilk senaryo hazırlanıyor...")
     story = create_story()
 
-    print("2/7 Maksimum araştırma ve iddia doğrulama sistemi çalışıyor...")
-    story, sources, research_report = research_and_verify(
+    print("2/7 Gemini araştırması ve kaynak keşfi yapılıyor (iddia doğrulaması uygulanmıyor)...")
+    story, sources, research_report = research_story(
         story, gemini_json, SESSION,
         os.getenv("RESEARCH_EMAIL", "").strip(),
         os.getenv("EUROPEANA_API_KEY", "").strip(),
@@ -658,13 +633,15 @@ def main():
     print("7/7 Açıklama ve kaynak dosyaları hazırlanıyor...")
     description = make_description(story, credits, sources, research_report)
     (OUT / "description.txt").write_text(description, encoding="utf-8")
-    source_lines = ["ARAŞTIRMA KAYNAKLARI", ""]
+    source_lines = ["ARAŞTIRMA KAYNAK ADAYLARI (DOĞRULANMAMIŞ)", ""]
     for source in sources:
         source_lines.append(
-            f"{source['title']}\nPuan: {source['score']}/100\n"
-            f"İddia desteği: {source['support_count']} | Çelişki: {source['contradiction_count']}\n"
-            f"{source['url']}\n"
+            f"{source.get('title', 'Başlıksız kaynak')}\n"
+            f"Sağlayıcı: {source.get('provider', 'Araştırma')}\n"
+            f"{source.get('url', '')}\n"
         )
+    if not sources:
+        source_lines.append("Otomatik kaynak adayı bulunamadı.\n")
     source_lines += ["\nGÖRSEL / VİDEO KAYNAKLARI", ""]
     for credit in credits:
         if isinstance(credit, dict):
@@ -674,7 +651,7 @@ def main():
             )
         else:
             source_lines.append(str(credit) + "\n")
-    source_lines += ["\nİDDİA DOĞRULAMA RAPORU\n", json.dumps(research_report, ensure_ascii=False, indent=2)]
+    source_lines += ["\nARAŞTIRMA RAPORU (OTOMATİK İDDİA DOĞRULAMASI YAPILMADI)\n", json.dumps(research_report, ensure_ascii=False, indent=2)]
     (OUT / "sources.txt").write_text("\n".join(source_lines), encoding="utf-8")
 
     print("\nİŞLEM TAMAMLANDI")
