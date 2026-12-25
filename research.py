@@ -49,7 +49,13 @@ MAX_VERIFIED_SOURCES = 6
 # Keep the original minimum source requirement and all claim thresholds unchanged.
 MIN_VERIFIED_SOURCES = 2
 MIN_SCENES = 5
-MAX_SCENES = 6
+MAX_SCENES = 10
+MAX_PAGES_TO_SCREEN = 18
+SOURCE_SCREEN_BATCH_SIZE = 5
+
+MIN_GEMINI_RELEVANCE = 55
+MIN_GEMINI_RELIABILITY = 45
+MIN_SOURCE_QUOTE_LENGTH = 30
 
 TRUSTED_HINTS = (
     ".edu", ".gov", ".ac.", "museum", "musee", "metmuseum", "britishmuseum",
@@ -567,6 +573,204 @@ def _source_base_score(source, text):
     if len(text) > 2500:
         score += 5
     return min(50, score)
+    
+    def _gemini_screen_sources(candidates, story, gemini_json):
+    """
+    Kaynakların gerçek metnini Gemini'ye inceletir.
+    Dengeli eleme: konu ilgisi, tarihsel içerik, güvenilirlik
+    ve birebir kaynak alıntısı birlikte değerlendirilir.
+    """
+
+    if not candidates:
+        return []
+
+    accepted = []
+    topic = str(story.get("title", "")).strip()
+
+    for start in range(0, len(candidates), SOURCE_SCREEN_BATCH_SIZE):
+        batch = candidates[start:start + SOURCE_SCREEN_BATCH_SIZE]
+
+        compact = []
+
+        for source in batch:
+            compact.append({
+                "id": source["id"],
+                "title": source.get("title", ""),
+                "url": source.get("url", ""),
+                "provider": source.get("provider", ""),
+                "publisher": source.get("publisher", ""),
+                "year": source.get("year"),
+                "base_score": source.get("base_score", 0),
+                "text": source.get("text", "")[:3000],
+            })
+
+        prompt = f"""
+Sen tarih araştırması yapan dikkatli bir kaynak değerlendirme uzmanısın.
+
+KONU:
+{topic}
+
+Aşağıdaki kaynakların GERÇEK METİNLERİNİ incele.
+Yalnızca başlığa veya internet sitesinin adına bakarak karar verme.
+
+Her kaynak için şu değerlendirmeleri yap:
+
+1. relevance:
+Kaynak, belirtilen yemek veya konu hakkında gerçekten bilgi veriyor mu?
+0-100 arasında puanla.
+
+2. historical:
+Kaynakta konuyla ilgili tarihsel bilgi, kayıt, belge,
+araştırma veya geçmişe ilişkin somut bilgi var mı?
+true veya false.
+
+3. reliability:
+Kaynağın yayıncısı, yazarı, kurumsal niteliği,
+araştırma yöntemi ve kaynak gösterme durumu ne kadar güvenilir?
+0-100 arasında puanla.
+
+4. quote:
+Kaynağın konuyla ilgisini gösteren, metinden
+BİREBİR alınmış en az 30 karakterlik bir alıntı ver.
+Uygun alıntı yoksa boş bırak.
+
+5. reason:
+Kararını kısa ve somut biçimde açıkla.
+
+DENGELİ ELEME KURALLARI:
+- Üniversite, müze, kütüphane, arşiv ve akademik yayınlar
+  güvenilirlik açısından olumlu değerlendirilmelidir.
+- Birincil tarihî belgeler değerlidir.
+- Güvenilir bir kurumun sayfası sırf akademik makale
+  olmadığı için elenmemelidir.
+- Genel bloglar, kaynaksız iddialar ve reklam içerikleri
+  düşük güvenilirlik almalıdır.
+- Yalnızca konu adının geçmesi yeterli değildir.
+- Kaynakta bulunmayan bilgiyi varmış gibi gösterme.
+- Emin değilsen yüksek puan verme.
+- Kaynak metnini değiştirme veya alıntı uydurma.
+
+Yalnızca geçerli JSON döndür:
+
+{{
+  "evaluations": [
+    {{
+      "source_id": "P1",
+      "relevance": 80,
+      "historical": true,
+      "reliability": 75,
+      "quote": "Kaynak metninden birebir alıntı...",
+      "reason": "Kısa değerlendirme"
+    }}
+  ]
+}}
+
+KAYNAKLAR:
+{json.dumps(compact, ensure_ascii=False)}
+"""
+
+        try:
+            result = gemini_json(prompt)
+        except Exception as exc:
+            print(f"Gemini kaynak eleme hatası: {exc}")
+            continue
+
+        evaluations = (
+            result.get("evaluations", [])
+            if isinstance(result, dict)
+            else []
+        )
+
+        evaluation_map = {}
+
+        for row in evaluations:
+            if not isinstance(row, dict):
+                continue
+
+            source_id = str(row.get("source_id", "")).strip()
+
+            if source_id:
+                evaluation_map[source_id] = row
+
+        for source in batch:
+            evaluation = evaluation_map.get(source["id"])
+
+            if not evaluation:
+                print(
+                    f"Gemini değerlendirme üretmedi; kaynak elendi: "
+                    f"{source.get('title', '')[:80]}"
+                )
+                continue
+
+            try:
+                relevance = max(
+                    0, min(100, int(evaluation.get("relevance", 0)))
+                )
+                reliability = max(
+                    0, min(100, int(evaluation.get("reliability", 0)))
+                )
+            except (TypeError, ValueError):
+                continue
+
+            historical = evaluation.get("historical") is True
+            quote = str(evaluation.get("quote", "")).strip()
+
+            normalized_quote = _normal_text(quote)
+            normalized_text = _normal_text(source.get("text", ""))
+
+            quote_valid = (
+                len(quote) >= MIN_SOURCE_QUOTE_LENGTH
+                and normalized_quote in normalized_text
+            )
+
+            if relevance < MIN_GEMINI_RELEVANCE:
+                print(f"Konu ilgisi düşük; kaynak elendi: {source['title'][:80]}")
+                continue
+
+            if not historical:
+                print(f"Tarihsel içerik yetersiz; kaynak elendi: {source['title'][:80]}")
+                continue
+
+            if reliability < MIN_GEMINI_RELIABILITY:
+                print(f"Güvenilirlik puanı düşük; kaynak elendi: {source['title'][:80]}")
+                continue
+
+            if not quote_valid:
+                print(f"Birebir kanıt alıntısı doğrulanamadı; kaynak elendi: {source['title'][:80]}")
+                continue
+
+            # Üç ölçütü birlikte puanla.
+            base_score = source.get("base_score", 0)
+
+            final_score = (
+                relevance * 0.45
+                + reliability * 0.35
+                + min(100, base_score * 2) * 0.20
+            )
+
+            source["gemini_relevance"] = relevance
+            source["gemini_reliability"] = reliability
+            source["gemini_quote"] = quote
+            source["gemini_reason"] = str(
+                evaluation.get("reason", "")
+            )[:500]
+            source["screen_score"] = round(final_score, 2)
+
+            accepted.append(source)
+
+            print(
+                f"Kaynak elemeden geçti: {source['title'][:70]} "
+                f"| İlgi: {relevance} "
+                f"| Güvenilirlik: {reliability} "
+                f"| Toplam: {final_score:.1f}"
+            )
+
+    accepted.sort(
+        key=lambda item: item.get("screen_score", 0),
+        reverse=True
+    )
+
+    return accepted
 
 
 def _split_narration_sentences(story):
@@ -985,37 +1189,91 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
     candidates.extend(discover_academic_sources(queries, session, mailto))
     candidates.extend(discover_internet_archive_sources(queries, session))
     candidates.extend(discover_europeana_sources(queries, session, europeana_key))
-    story_terms = _topic_terms(story)
-    before_filter = len(candidates)
-    candidates = [item for item in candidates if _candidate_is_relevant(item, story_terms)]
-    relevant_candidate_count = len(candidates)
-    print(f"Konu alaka filtresi: {before_filter} adaydan {relevant_candidate_count} ilgili baÅlÄ±k kaldÄ±.")
+        # Başlık filtresi bilerek yumuşatıldı.
+    # Başlıkta yemek adı geçmese bile sayfanın metni değerli olabilir.
     candidates = _diverse_candidates(candidates, MAX_CANDIDATES)
     candidate_count = len(candidates)
-    print(f"Kaynak adayÄ± sÄ±nÄ±rÄ±: en fazla {MAX_CANDIDATES}; seÃ§ilen aday: {candidate_count}.")
 
-    fetched = []
+    print(
+        f"Kaynak adayları: {candidate_count}. "
+        f"Gemini öncesi sayfa inceleme sınırı: {MAX_PAGES_TO_SCREEN}."
+    )
+
+    fetched_pool = []
+    seen_domains = set()
+
     for item in candidates:
-        if len(fetched) >= MAX_VERIFIED_SOURCES:
+        if len(fetched_pool) >= MAX_PAGES_TO_SCREEN:
             break
+
         try:
-            final_url, page_text = fetch_page_text(item["url"], session)
-            if not _page_is_relevant(page_text, story_terms, item.get("title", "")):
-                print(f"Konu dÄ±ÅÄ± sayfa elendi: {item['title'][:90]}")
-                continue
-            # Keep one page per independent publisher domain. A second URL
-            # from the same institution cannot count as independent corroboration.
+            final_url, page_text = fetch_page_text(
+                item["url"],
+                session
+            )
+
             final_domain = _registrable_domain(final_url)
-            if any(_registrable_domain(x["url"]) == final_domain for x in fetched):
-                print(f"AynÄ± yayÄ±ncÄ± alan adÄ± zaten alÄ±ndÄ±; baÄÄ±msÄ±z kaynak deÄil: {final_domain}")
+
+            if not final_domain or final_domain in seen_domains:
+                print(
+                    f"Aynı yayıncı veya alan adı; aday atlandı: "
+                    f"{final_domain}"
+                )
                 continue
-            entry = {**item, "url": final_url, "text": page_text, "id": f"S{len(fetched)+1}"}
-            entry["base_score"] = _source_base_score(entry, page_text)
-            fetched.append(entry)
-            print(f"Kaynak metni alÄ±ndÄ± ({len(fetched)}): {entry['title'][:90]}")
+
+            seen_domains.add(final_domain)
+
+            entry = {
+                **item,
+                "url": final_url,
+                "text": page_text,
+                "id": f"P{len(fetched_pool) + 1}",
+            }
+
+            entry["base_score"] = _source_base_score(
+                entry,
+                page_text
+            )
+
+            fetched_pool.append(entry)
+
+            print(
+                f"Sayfa incelendi "
+                f"({len(fetched_pool)}/{MAX_PAGES_TO_SCREEN}): "
+                f"{entry['title'][:90]}"
+            )
+
         except Exception as exc:
-            print(f"Kaynak metni alÄ±namadÄ±: {item['url']} ({exc})")
+            print(
+                f"Kaynak metni alınamadı: "
+                f"{item.get('url', '')} ({exc})"
+            )
+
         time.sleep(0.2)
+
+    print(
+        f"Gemini kaynak elemesine gönderilecek sayfa: "
+        f"{len(fetched_pool)}"
+    )
+
+    # İkinci eleme: Gemini gerçek sayfa metnini değerlendirir.
+    screened_sources = _gemini_screen_sources(
+        fetched_pool,
+        story,
+        gemini_json
+    )
+
+    # En yüksek puanlı, birbirinden bağımsız en fazla 10 kaynağı tut.
+    fetched = screened_sources[:MAX_VERIFIED_SOURCES]
+
+    for index, source in enumerate(fetched, 1):
+        source["id"] = f"S{index}"
+
+    print(
+        f"Gemini kaynak elemesi tamamlandı: "
+        f"{len(screened_sources)} kaynak geçti; "
+        f"{len(fetched)} kaynak doğrulama aşamasına alındı."
+    )
 
     if len(fetched) < MIN_VERIFIED_SOURCES:
         raise RuntimeError(
