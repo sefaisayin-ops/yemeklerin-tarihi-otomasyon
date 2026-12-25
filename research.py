@@ -574,7 +574,9 @@ def _source_base_score(source, text):
         score += 5
     return min(50, score)
     
-    def _gemini_screen_sources(candidates, story, gemini_json):
+    
+    
+def _gemini_screen_sources(candidates, story, gemini_json):
     """
     Kaynakların gerçek metnini Gemini'ye inceletir.
     Dengeli eleme: konu ilgisi, tarihsel içerik, güvenilirlik
