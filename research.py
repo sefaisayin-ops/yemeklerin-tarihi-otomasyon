@@ -20,6 +20,22 @@ except ImportError:  # The workflow installs pypdf; keep a clear runtime fallbac
 
 import requests
 
+def _fix_mojibake(value):
+    """Yanlış kodlanmış UTF-8 metinlerini güvenli biçimde düzelt."""
+    if not isinstance(value, str):
+        return value
+
+    for _ in range(2):
+        try:
+            fixed = value.encode("latin1").decode("utf-8")
+            if fixed == value:
+                break
+            value = fixed
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            break
+
+    return value
+
 OPENALEX = "https://api.openalex.org/works"
 CROSSREF = "https://api.crossref.org/works"
 INTERNET_ARCHIVE = "https://archive.org/advancedsearch.php"
@@ -232,6 +248,21 @@ _HISTORICAL_CONTEXT_TERMS = {
     "tarih", "tarihi", "tarihsel", "kÃ¶ken", "kÃ¶keni", "antik", "antikÃ§aÄ", "ortaÃ§aÄ",
     "osmanlÄ±", "gelenek", "geleneksel", "kÃ¼ltÃ¼r", "kÃ¼ltÃ¼rel", "ticaret", "arÅiv",
     "kayÄ±t", "kayÄ±tlarÄ±", "el yazmasÄ±", "yÃ¼zyÄ±l", "yÃ¼zyÄ±lda", "arkeoloji", "arkeolojik",
+    # Bozulmuş Türkçe kelimeleri ve eş anlamlıları düzelt.
+_TOPIC_STOPWORDS = {
+    _fix_mojibake(x) for x in _TOPIC_STOPWORDS
+}
+
+_TOPIC_ALIASES = {
+    _fix_mojibake(key): {
+        _fix_mojibake(value) for value in values
+    }
+    for key, values in _TOPIC_ALIASES.items()
+}
+
+_HISTORICAL_CONTEXT_TERMS = {
+    _fix_mojibake(x) for x in _HISTORICAL_CONTEXT_TERMS
+}
 }
 
 
@@ -240,7 +271,7 @@ def _topic_base_token(token):
     stripped = _strip_turkish_suffix(token)
     if stripped == token:
         return token
-    if any(char in token for char in "Ã§ÄÄ±Ã¶ÅÃ¼") or stripped in _TOPIC_ALIASES:
+    if any(char in token for char in "çğıöşü") or stripped in _TOPIC_ALIASES:
         return stripped
     return token
 
@@ -837,6 +868,10 @@ def _verify_rewrite_candidate(candidate, fetched, gemini_json):
 def research_and_verify(story, gemini_json, session=None, mailto="", europeana_key=""):
     """Discover sources, retrieve evidence, map claims, then rewrite/rebuild with re-verification."""
     session = session or requests.Session()
+        original_gemini_json = gemini_json
+
+    def gemini_json(prompt):
+        return original_gemini_json(_fix_mojibake(prompt))
     queries = _search_queries(story)
     print("AraÅtÄ±rma: kaynak keÅfi (OpenAlex, Crossref, Internet Archive)...")
     candidates = []
