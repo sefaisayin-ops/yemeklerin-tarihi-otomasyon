@@ -1191,7 +1191,7 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
     candidates.extend(discover_academic_sources(queries, session, mailto))
     candidates.extend(discover_internet_archive_sources(queries, session))
     candidates.extend(discover_europeana_sources(queries, session, europeana_key))
-          before_filter = len(candidates)
+    before_filter = len(candidates)
     relevant_candidate_count = len(candidates)
           # Başlık filtresi bilerek yumuşatıldı.
     # Başlıkta yemek adı geçmese bile sayfanın metni değerli olabilir.
