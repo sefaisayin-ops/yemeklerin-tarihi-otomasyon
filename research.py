@@ -810,29 +810,128 @@ def _story_word_count(story):
 
 
 def _repair_candidate_length(candidate, evidence_sources, gemini_json):
-    """Repair length using only already-retrieved evidence; verification still follows."""
-    if not isinstance(candidate, dict) or not isinstance(candidate.get("scenes"), list):
-        return candidate
-    scene_count = len(candidate["scenes"])
-    word_count = _story_word_count(candidate)
-    if not MIN_SCENES <= scene_count <= MAX_SCENES or 75 <= word_count <= 95:
-        return candidate
+    """Senaryoyu yalnızca doğrulanmış kaynaklara dayanarak hedef uzunluğa getir."""
 
-    per_scene = "15-18" if scene_count == 5 else "13-15"
-    prompt = f"""AÅaÄÄ±daki kÄ±sa senaryoyu yalnÄ±zca verilen kaynak metinlerinde aÃ§Ä±kÃ§a bulunan olgularla 75-95 TÃ¼rkÃ§e kelimeye tamamla veya kÄ±salt.
-Sahne sayÄ±sÄ±nÄ± tam {scene_count} olarak koru. Her sahnenin narration alanÄ± yaklaÅÄ±k {per_scene} kelime olsun.
-UZATIRKEN: yeni tarih, kiÅi, yer, sayÄ±, kÃ¶ken, neden-sonuÃ§, alÄ±ntÄ± veya olay ekleme. YalnÄ±zca kaynakta aÃ§Ä±kÃ§a yazan ayrÄ±ntÄ±larÄ± kullan; aynÄ± doÄrulanmÄ±Å olguyu anlaÅÄ±lÄ±r biÃ§imde aÃ§abilirsin ama tekrarla doldurma.
-KISALTIRKEN: kaynakta desteklenmeyen veya gereksiz ifadeleri Ã§Ä±kar.
-Her sahnede narration, video_query, image_query ve camera alanlarÄ±nÄ± koru. GÃ¶rsel sorgularÄ±nÄ± deÄiÅtirmek zorunda deÄilsin.
-YalnÄ±zca JSON dÃ¶ndÃ¼r: title, description, scenes. Kaynak URL'si Ã¼retme.
-MEVCUT SENARYO ({word_count} kelime):
+    if not isinstance(candidate, dict):
+        raise RuntimeError("Gemini geçerli bir senaryo nesnesi üretmedi.")
+
+    scenes = candidate.get("scenes", [])
+
+    if not isinstance(scenes, list):
+        scenes = []
+
+    # Sahne sayısı geçersizse güvenli biçimde 5 sahne hedefle.
+    scene_count = len(scenes) if MIN_SCENES <= len(scenes) <= MAX_SCENES else 5
+
+    per_scene = 16 if scene_count == 5 else 14
+
+    for attempt in range(1, 4):
+        word_count = _story_word_count(candidate)
+
+        if (
+            len(candidate.get("scenes", [])) == scene_count
+            and 75 <= word_count <= 95
+        ):
+            print(f"Senaryo uzunluğu uygun: {word_count} kelime.")
+            return candidate
+
+        prompt = f"""
+Sen Türkçe tarih videosu editörüsün.
+
+Görevin aşağıdaki senaryoyu SADECE verilen kaynak metinlerine dayanarak
+yeniden düzenlemektir.
+
+ZORUNLU KURALLAR:
+- Tam olarak {scene_count} sahne üret.
+- Toplam anlatım 75-95 Türkçe kelime olsun.
+- Her sahne yaklaşık {per_scene} kelime olsun.
+- Her sahnede tek ana tarihsel olgu anlat.
+- Kaynakta bulunmayan hiçbir tarih, kişi, yer, sayı veya olay ekleme.
+- Aynı bilgiyi tekrar ederek kelime sayısını doldurma.
+- Kaynakta olmayan nedensellik veya köken iddiası üretme.
+- Sahne sayısını kesinlikle değiştirme.
+- Görsel arama ifadeleri somut İngilizce olsun.
+
+Her sahnede şu alanlar zorunlu:
+narration
+video_query
+image_query
+camera
+
+Yalnızca geçerli JSON döndür:
+{{
+  "title": "...",
+  "description": "...",
+  "scenes": [...]
+}}
+
+Mevcut senaryo:
 {json.dumps(candidate, ensure_ascii=False)}
-GERÃEK KAYNAK METÄ°NLERÄ°:
-{json.dumps(evidence_sources, ensure_ascii=False)}"""
-    repaired = gemini_json(prompt)
-    repaired_count = _story_word_count(repaired) if isinstance(repaired, dict) else 0
-    print(f"Senaryo uzunluk dÃ¼zeltmesi: {word_count} -> {repaired_count} kelime.")
-    return repaired
+
+Gerçek kaynak metinleri:
+{json.dumps(evidence_sources, ensure_ascii=False)}
+"""
+
+        print(
+            f"Senaryo uzunluk düzeltmesi "
+            f"({attempt}/3): mevcut {word_count} kelime."
+        )
+
+        repaired = gemini_json(prompt)
+
+        if not isinstance(repaired, dict):
+            continue
+
+        repaired_scenes = repaired.get("scenes", [])
+
+        if not isinstance(repaired_scenes, list):
+            continue
+
+        if len(repaired_scenes) != scene_count:
+            print(
+                f"Gemini {len(repaired_scenes)} sahne üretti; "
+                f"{scene_count} sahne gerekiyordu."
+            )
+            continue
+
+        valid = True
+
+        for index, scene in enumerate(repaired_scenes, 1):
+            if not isinstance(scene, dict):
+                valid = False
+                break
+
+            if not str(scene.get("narration", "")).strip():
+                valid = False
+                break
+
+            if not str(scene.get("image_query", "")).strip():
+                valid = False
+                break
+
+            scene.setdefault("video_query", scene["image_query"])
+            scene.setdefault("camera", "push-in")
+
+        if not valid:
+            continue
+
+        repaired_count = _story_word_count(repaired)
+
+        print(
+            f"Yeni senaryo: {repaired_count} kelime, "
+            f"{len(repaired_scenes)} sahne."
+        )
+
+        if 75 <= repaired_count <= 95:
+            return repaired
+
+        candidate = repaired
+
+    raise RuntimeError(
+        "Gemini üç denemede de 5-6 sahne ve 75-95 kelime "
+        "şartlarını birlikte sağlayamadı. Güvenli olmayan "
+        "senaryo kabul edilmedi."
+    )
 
 
 def _prepare_rewrite_candidate(candidate, verified_sources):
@@ -994,15 +1093,15 @@ KAYNAK METÄ°NLERÄ°:
                 rewrite_attempt_errors.append(f"Kaynaklardan yeniden oluÅturma: {exc}")
                 print(f"Kaynaklardan yeniden oluÅturulan senaryo kabul edilmedi: {exc}")
 
-        if not accepted:
-            print("GÃ¼venli yerel dÃ¼zeltme: doÄrulanmamÄ±Å iddialarÄ± iÃ§eren cÃ¼mleler Ã§Ä±karÄ±lÄ±yor...")
-            story, removed_claims = _local_remove_unsupported_claims(original_story, claim_report)
-            rewrite_method = "local_removal_no_new_facts"
-            for item in claim_report:
-                if not item.get("passed"):
-                    item["removed_from_script"] = True
-            if rewrite_attempt_errors:
-                print("DÃ¼zeltme denemeleri: " + " | ".join(rewrite_attempt_errors))
+                if not accepted:
+            details = " | ".join(rewrite_attempt_errors[-4:])
+
+            raise RuntimeError(
+                "Kaynaklara dayalı senaryo yeniden oluşturulamadı. "
+                "Doğrulanmamış iddialar içeren cümleler silinerek "
+                "eksik veya hatalı bir video üretilmeyecek. "
+                f"Deneme sonuçları: {details}"
+            )
 
     final_word_count = _story_word_count(story)
     if not MIN_SCENES <= len(story.get("scenes", [])) <= MAX_SCENES:
