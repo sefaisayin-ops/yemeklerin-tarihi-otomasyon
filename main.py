@@ -93,20 +93,54 @@ def get_model_candidates():
 
 def extract_json(value):
     value = str(value or "").strip()
-    value = re.sub(r"^```(?:json)?\s*", "", value, flags=re.I)
+
+    if not value:
+        raise ValueError("Gemini boş JSON cevabı döndürdü.")
+
+    value = re.sub(
+        r"^```(?:json)?\s*",
+        "",
+        value,
+        flags=re.I
+    )
+
     value = re.sub(r"\s*```$", "", value)
+
+    # Önce cevabın tamamını dene.
     try:
         result = json.loads(value)
+
         if isinstance(result, dict):
             return result
+
     except json.JSONDecodeError:
         pass
-    start, end = value.find("{"), value.rfind("}")
-    if start >= 0 and end > start:
-        result = json.loads(value[start:end + 1])
+
+    # JSON nesnesinin başlangıç ve bitişini bul.
+    start = value.find("{")
+    end = value.rfind("}")
+
+    if start < 0 or end <= start:
+        raise ValueError(
+            "Gemini cevabında JSON nesnesi bulunamadı."
+        )
+
+    candidate = value[start:end + 1]
+
+    try:
+        result = json.loads(candidate)
+
         if isinstance(result, dict):
             return result
-    raise ValueError("Gemini geçerli JSON üretmedi.")
+
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            "Gemini JSON biçimi geçersiz: "
+            f"satır {exc.lineno}, sütun {exc.colno}. "
+            f"Hata: {exc.msg}"
+        ) from exc
+
+    raise ValueError("Gemini geçerli JSON nesnesi üretmedi.")
 
 
 def gemini_json(prompt):
