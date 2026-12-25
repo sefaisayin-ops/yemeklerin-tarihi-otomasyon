@@ -224,8 +224,8 @@ def create_story():
 Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici ve doğrulanabilir bir konu seç.
 Kesin olmayan bilgiyi kesin yazma; uydurma tarih, kişi, alıntı veya URL üretme.
 Yalnızca JSON ver. Şema:
-{"title":"...","description":"...","scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
-Kurallar: TAM 6 sahne üret; toplam anlatım 75-95 Türkçe kelime olsun. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahnede tek görsel fikir ve ayrı, somut İngilizce arama terimleri kullan. En fazla 6 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; yalnızca gerçekten bildiğin URL'leri ver, URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
+{"title":"...","description":"...","research_queries":["English topic-specific historical research query 1","... up to 4 queries"],"scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
+Kurallar: TAM 6 sahne üret; toplam anlatım 75-95 Türkçe kelime olsun. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahnede tek görsel fikir ve ayrı, somut İngilizce arama terimleri kullan. Ayrıca research_queries alanında konuya özel TAM 4 İngilizce araştırma sorgusu üret: (1) köken ve erken tarih, (2) tarihî kayıtlar/birincil kaynaklar, (3) yayılma ve kültürel bağlam, (4) müze/üniversite/kütüphane arşivleri. Sorgular yalnızca seçilen yemeğe/konuya odaklansın; genel yemek tarihi sorguları yazma. En fazla 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; yalnızca gerçekten bildiğin URL'leri ver, URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
 
     last_error = ""
     for attempt in range(1, 3):
@@ -645,8 +645,8 @@ def main():
     scenes = story.get("scenes") if isinstance(story, dict) else None
     if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
         raise RuntimeError("Araştırma sonrasında 5-6 geçerli sahne kalmadı; video güvenli biçimde durduruldu.")
-    if not isinstance(sources, list) or not 2 <= len(sources) <= 3:
-        raise RuntimeError("Araştırma sonrasında 2-3 doğrulanmış kaynak bulunamadı; video durduruldu.")
+    if not isinstance(sources, list) or not 2 <= len(sources) <= 6:
+        raise RuntimeError("Araştırma sonrasında 2-6 doğrulanmış kaynak bulunamadı; video durduruldu.")
     for index, scene in enumerate(scenes, 1):
         if not isinstance(scene, dict):
             raise RuntimeError(f"Araştırma sonrası {index}. sahne geçerli değil.")
@@ -743,4 +743,3 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"\nHATA: {exc}", file=sys.stderr)
         sys.exit(1)
- 
