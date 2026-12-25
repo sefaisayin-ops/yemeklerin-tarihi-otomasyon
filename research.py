@@ -9,8 +9,14 @@ from __future__ import annotations
 import json
 import re
 import time
+from io import BytesIO
 from html.parser import HTMLParser
 from urllib.parse import quote, urlparse
+
+try:
+    from pypdf import PdfReader
+except ImportError:  # The workflow installs pypdf; keep a clear runtime fallback.
+    PdfReader = None
 
 import requests
 
@@ -19,7 +25,7 @@ CROSSREF = "https://api.crossref.org/works"
 INTERNET_ARCHIVE = "https://archive.org/advancedsearch.php"
 EUROPEANA = "https://api.europeana.eu/record/v2/search.json"
 TIMEOUT = (12, 35)
-MAX_PAGE_BYTES = 1_500_000
+MAX_PAGE_BYTES = 8_000_000
 MAX_PAGE_CHARS = 14_000
 MAX_CANDIDATES = 40
 MAX_SEARCH_QUERIES = 6
@@ -108,7 +114,26 @@ def _domain_trust(url):
 
 
 def _request_json(session, url, params, headers=None):
-    response = session.get(url, params=params, timeout=TIMEOUT, headers=headers or {"Accept": "application/json"})
+    """Small bounded retry for transient API limits/outages; never loop indefinitely."""
+    request_headers = headers or {"Accept": "application/json"}
+    for attempt in range(2):
+        response = session.get(url, params=params, timeout=TIMEOUT, headers=request_headers)
+        if response.status_code == 429 and attempt == 0:
+            retry_after = response.headers.get("Retry-After", "")
+            try:
+                delay = max(2, min(12, int(float(retry_after)))) if retry_after else 5
+            except (TypeError, ValueError):
+                delay = 5
+            print(f"API 429 hÄ±z sÄ±nÄ±rÄ±; {delay} saniye bekleyip bir kez daha denenecek: {urlparse(url).netloc}")
+            response.close()
+            time.sleep(delay)
+            continue
+        if response.status_code in (500, 502, 503, 504) and attempt == 0:
+            response.close()
+            time.sleep(2)
+            continue
+        response.raise_for_status()
+        return response.json()
     response.raise_for_status()
     return response.json()
 
@@ -150,6 +175,12 @@ _TOPIC_STOPWORDS = {
     "olan", "olarak", "kadar", "sonra", "Ã¶nce", "Ã§ok", "daha", "origin", "development",
     "yolculuk", "yolculuÄu", "serÃ¼ven", "serÃ¼veni", "keÅif", "keÅfi", "yÃ¼kseliÅ",
     "yÃ¼kseliÅi", "geÃ§miÅ", "geÃ§miÅi", "kÃ¶ken", "kÃ¶keni", "yayÄ±ldÄ±", "yayÄ±lÄ±ÅÄ±",
+    # Generic clickbait/title words must never count as the food/topic anchor.
+    "gizli", "sÄ±r", "sÄ±rlarÄ±", "efsane", "efsaneleri", "unutulmuÅ", "kayÄ±p",
+    "bilinmeyen", "ÅaÅÄ±rtÄ±cÄ±", "inanÄ±lmaz", "lezzet", "lezzetin", "sofra",
+    "sofranÄ±n", "sofralar", "yemek", "yemeÄin", "yemeÄi", "mutfak", "mutfaÄÄ±n",
+    "secret", "hidden", "lost",
+    "forgotten", "unknown", "surprising", "mystery", "mysterious", "untold",
 }
 _TOPIC_ALIASES = {
     "vanilya": {"vanilla"}, "vanilla": {"vanilya"},
@@ -189,22 +220,63 @@ def _strip_turkish_suffix(token):
     return token
 
 
+_HISTORICAL_CONTEXT_TERMS = {
+    "history", "historical", "historic", "origin", "origins", "ancient", "antiquity",
+    "medieval", "middle", "ages", "early", "trade", "trading", "culinary", "cuisine",
+    "gastronomy", "tradition", "traditional", "archaeology", "archaeological",
+    "manuscript", "archive", "archives", "record", "records", "century", "centuries",
+    "tarih", "tarihi", "tarihsel", "kÃ¶ken", "kÃ¶keni", "antik", "antikÃ§aÄ", "ortaÃ§aÄ",
+    "osmanlÄ±", "gelenek", "geleneksel", "kÃ¼ltÃ¼r", "kÃ¼ltÃ¼rel", "ticaret", "arÅiv",
+    "kayÄ±t", "kayÄ±tlarÄ±", "el yazmasÄ±", "yÃ¼zyÄ±l", "yÃ¼zyÄ±lda", "arkeoloji", "arkeolojik",
+}
+
+
+def _topic_base_token(token):
+    """Apply Turkish suffix stripping only when the token plausibly is Turkish."""
+    stripped = _strip_turkish_suffix(token)
+    if stripped == token:
+        return token
+    if any(char in token for char in "Ã§ÄÄ±Ã¶ÅÃ¼") or stripped in _TOPIC_ALIASES:
+        return stripped
+    return token
+
+
 def _topic_terms(story):
-    # The title is the topic anchor. Narration is intentionally excluded because it
-    # may contain comparisons/examples that would broaden the search into unrelated foods.
+    # The title is the primary topic anchor. Topic-specific research queries add
+    # English/foreign-language equivalents, but generic historical/geographic words
+    # are excluded so they cannot make unrelated sources look relevant.
     title = str(story.get("title", ""))
     terms = set()
     for word in _tokens(title):
-        base = _strip_turkish_suffix(word)
+        base = _topic_base_token(word)
         if len(base) >= 4 and base not in _TOPIC_STOPWORDS:
             terms.add(base)
             terms.update(_TOPIC_ALIASES.get(base, ()))
+
+    query_stopwords = _TOPIC_STOPWORDS | _HISTORICAL_CONTEXT_TERMS | {
+        "mediterranean", "europe", "european", "italy", "italian", "turkey", "turkish",
+        "yemen", "yemeni", "arabia", "arabian", "china", "chinese", "india", "indian",
+        "france", "french", "greece", "greek", "egypt", "egyptian", "persia", "persian",
+        "spain", "spanish", "sicily", "sicilian", "rome", "roman", "ottoman",
+        "route", "routes", "spread", "cultural", "context", "primary", "source",
+        "sources", "museum", "museums", "university", "universities", "library",
+        "libraries", "period", "records", "archives",
+    }
+    supplied = story.get("research_queries", [])
+    if isinstance(supplied, str):
+        supplied = [supplied]
+    for query in supplied if isinstance(supplied, list) else []:
+        for word in _tokens(query):
+            base = _topic_base_token(word)
+            if len(base) >= 4 and base not in query_stopwords:
+                terms.add(base)
+                terms.update(_TOPIC_ALIASES.get(base, ()))
     return terms
 
 
 def _matches_topic(text, story_terms):
     if not story_terms:
-        return True
+        return False
     words = set(_tokens(text))
     normalized = {_strip_turkish_suffix(word) for word in words}
     for term in story_terms:
@@ -221,41 +293,63 @@ def _candidate_is_relevant(item, story_terms):
     return _matches_topic(item.get("title", ""), story_terms)
 
 
-def _page_is_relevant(page_text, story_terms):
-    """Require the topic anchor to appear in the readable page text."""
-    return _matches_topic(page_text, story_terms)
+
+def _has_historical_context(text):
+    words = set(_tokens(text))
+    return bool(words & _HISTORICAL_CONTEXT_TERMS)
+
+
+def _page_is_relevant(page_text, story_terms, candidate_title=""):
+    """Require both the food/topic anchor and a historical context signal."""
+    if not _matches_topic(page_text, story_terms):
+        return False
+    return _has_historical_context(page_text) or _has_historical_context(candidate_title)
+
+
+def _http_status_from_exception(exc):
+    response = getattr(exc, "response", None)
+    return getattr(response, "status_code", None)
 
 
 def discover_academic_sources(topic, session=None, mailto=""):
-    """Discover source candidates using public bibliographic APIs."""
+    """Discover candidates; stop querying OpenAlex after a rate-limit response."""
     session = session or requests.Session()
     found = []
     ua = f"YemeklerinTarihiResearch/2.0 (mailto:{mailto})" if mailto else "YemeklerinTarihiResearch/2.0"
     headers = {"User-Agent": ua, "Accept": "application/json"}
+    openalex_rate_limited = False
     for query in (topic if isinstance(topic, list) else [topic]):
         if not query:
             continue
-        try:
-            data = _request_json(session, OPENALEX, {
-                "search": query, "per-page": 12,
-                "select": "id,doi,title,publication_year,authorships,primary_location,type,cited_by_count",
-            }, headers)
-            for work in data.get("results", []):
-                loc = work.get("primary_location") or {}
-                landing = loc.get("landing_page_url") or (loc.get("source") or {}).get("homepage_url")
-                doi = work.get("doi") or ""
-                url = _clean_url(landing or doi)
-                if not url and doi:
-                    url = _clean_url("https://doi.org/" + doi.removeprefix("https://doi.org/"))
-                if url:
-                    found.append({
-                        "title": work.get("title") or "Academic work", "url": url,
-                        "provider": "OpenAlex", "year": work.get("publication_year"),
-                        "authors": len(work.get("authorships") or []),
-                        "cited_by": work.get("cited_by_count", 0), "type": work.get("type", ""),
-                    })
-        except Exception as exc:
-            print(f"OpenAlex aramasÄ± baÅarÄ±sÄ±z ({query[:70]}): {exc}")
+        if not openalex_rate_limited:
+            try:
+                data = _request_json(session, OPENALEX, {
+                    "search": query, "per-page": 12,
+                    "select": "id,doi,title,publication_year,authorships,primary_location,type,cited_by_count",
+                }, headers)
+                for work in data.get("results", []):
+                    loc = work.get("primary_location") or {}
+                    landing = loc.get("landing_page_url") or (loc.get("source") or {}).get("homepage_url")
+                    doi = work.get("doi") or ""
+                    url = _clean_url(landing or doi)
+                    if not url and doi:
+                        url = _clean_url("https://doi.org/" + doi.removeprefix("https://doi.org/"))
+                    if url:
+                        found.append({
+                            "title": work.get("title") or "Academic work", "url": url,
+                            "provider": "OpenAlex", "year": work.get("publication_year"),
+                            "authors": len(work.get("authorships") or []),
+                            "cited_by": work.get("cited_by_count", 0), "type": work.get("type", ""),
+                        })
+            except Exception as exc:
+                print(f"OpenAlex aramasÄ± baÅarÄ±sÄ±z ({query[:70]}): {exc}")
+                if _http_status_from_exception(exc) == 429:
+                    openalex_rate_limited = True
+                    print("OpenAlex 429 hÄ±z sÄ±nÄ±rÄ± verdi; bu Ã§alÄ±Åmada kalan OpenAlex sorgularÄ± atlanacak, diÄer saÄlayÄ±cÄ±lar devam edecek.")
+        else:
+            print(f"OpenAlex atlandÄ± (Ã¶nceki 429 yanÄ±tÄ±): {query[:70]}")
+
+        # Crossref is an independent provider; continue even if OpenAlex throttles us.
         try:
             data = _request_json(session, CROSSREF, {
                 "query.bibliographic": query, "rows": 12,
@@ -275,6 +369,7 @@ def discover_academic_sources(topic, session=None, mailto=""):
                     })
         except Exception as exc:
             print(f"Crossref aramasÄ± baÅarÄ±sÄ±z ({query[:70]}): {exc}")
+        time.sleep(1.0)
     return _unique_candidates(found)
 
 
@@ -362,11 +457,11 @@ def _diverse_candidates(items, limit=MAX_CANDIDATES):
     return selected
 
 def fetch_page_text(url, session=None):
-    """Fetch a bounded amount of HTML text; reject PDFs/non-HTML instead of misreading them."""
+    """Fetch bounded HTML or text-based PDF; scanned PDFs without text are rejected."""
     session = session or requests.Session()
     response = session.get(url, timeout=TIMEOUT, allow_redirects=True, stream=True, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; YemeklerinTarihiResearch/2.0)",
-        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        "User-Agent": "Mozilla/5.0 (compatible; YemeklerinTarihiResearch/2.1)",
+        "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5",
     })
     try:
         response.raise_for_status()
@@ -374,24 +469,52 @@ def fetch_page_text(url, session=None):
         if not final_url:
             raise ValueError("Kaynak HTTPS dÄ±ÅÄ±na yÃ¶nlendirildi veya gÃ¼venli URL deÄil")
         ctype = response.headers.get("Content-Type", "").lower()
-        if "text/html" not in ctype and "xhtml" not in ctype:
-            raise ValueError(f"HTML olmayan kaynak: {ctype or 'content-type yok'}")
         chunks, total = [], 0
         for chunk in response.iter_content(65536):
             if not chunk:
                 continue
             total += len(chunk)
             if total > MAX_PAGE_BYTES:
-                break
+                raise ValueError(f"Kaynak {MAX_PAGE_BYTES // 1_000_000} MB sÄ±nÄ±rÄ±nÄ± aÅÄ±yor")
             chunks.append(chunk)
         raw = b"".join(chunks)
+        is_pdf = "application/pdf" in ctype or urlparse(final_url).path.lower().endswith(".pdf") or raw.startswith(b"%PDF-")
+
+        if is_pdf:
+            if PdfReader is None:
+                raise ValueError("PDF okumak iÃ§in pypdf kurulu deÄil; workflow baÄÄ±mlÄ±lÄ±ÄÄ± kontrol edilmeli")
+            try:
+                reader = PdfReader(BytesIO(raw), strict=False)
+                if reader.is_encrypted:
+                    try:
+                        reader.decrypt("")
+                    except Exception:
+                        raise ValueError("Åifreli PDF okunamadÄ±")
+                pages = []
+                for page in reader.pages[:12]:
+                    page_text = page.extract_text() or ""
+                    if page_text.strip():
+                        pages.append(page_text)
+                    if sum(len(x) for x in pages) >= MAX_PAGE_CHARS:
+                        break
+                text = re.sub(r"\s+", " ", " ".join(pages)).strip()
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError(f"PDF metni Ã§Ä±karÄ±lamadÄ±: {exc}") from exc
+            if len(text) < 400:
+                raise ValueError("PDF taranmÄ±Å/gÃ¶rÃ¼ntÃ¼ tabanlÄ± veya yeterli seÃ§ilebilir metin iÃ§ermiyor")
+            return final_url, text[:MAX_PAGE_CHARS]
+
+        if "text/html" not in ctype and "xhtml" not in ctype:
+            raise ValueError(f"HTML/PDF olmayan kaynak: {ctype or 'content-type yok'}")
         encoding = response.encoding or "utf-8"
         html = raw.decode(encoding, errors="replace")
         parser = TextExtractor()
         parser.feed(html)
         text = re.sub(r"\s+", " ", " ".join(parser.parts)).strip()
         if len(text) < 400:
-            raise ValueError("Sayfadan yeterli okunabilir metin alÄ±namadÄ±")
+            raise ValueError("Sayfadan yeterli okunabilir metin alÃÂ±namadÃÂ±")
         return final_url, text[:MAX_PAGE_CHARS]
     finally:
         response.close()
@@ -521,9 +644,8 @@ def _claim_results(claims, sources, assessments):
         independent = {_registrable_domain(s["url"]) for s in supporting}
         primary_signal = any(_looks_like_primary_source(s) for s in supporting)
         institutional = any(_domain_trust(s["url"]) >= 25 for s in supporting)
-        # With a strict three-source ceiling: high-impact claims need two
-        # independent domains; other claims need one. Institutional support
-        # and the absence of verified counter-evidence remain mandatory.
+        # High-impact claims need two independent domains; other claims need one.
+        # Institutional support and the absence of verified counter-evidence remain mandatory.
         required_sources = 2 if claim.get("importance") == "high" else 1
         passed = len(independent) >= required_sources and institutional and not contradicted
         results.append({
@@ -651,8 +773,47 @@ def _local_remove_unsupported_claims(story, claim_report):
     revised["scenes"] = kept_scenes
     return revised, removed_claims
 
+def _story_word_count(story):
+    narration = " ".join(
+        str(scene.get("narration", ""))
+        for scene in (story.get("scenes", []) or [])
+        if isinstance(scene, dict)
+    )
+    return len(_tokens(narration))
+
+
+def _prepare_rewrite_candidate(candidate, verified_sources):
+    if not isinstance(candidate, dict):
+        raise RuntimeError("Gemini geÃ§erli bir senaryo nesnesi dÃ¶ndÃ¼rmedi.")
+    scenes = candidate.get("scenes")
+    if not isinstance(scenes, list) or not MIN_SCENES <= len(scenes) <= MAX_SCENES:
+        raise RuntimeError(f"Gemini {MIN_SCENES}-{MAX_SCENES} arasÄ± sahne Ã¼retmedi.")
+    for index, scene in enumerate(scenes, 1):
+        if not isinstance(scene, dict) or not str(scene.get("narration", "")).strip() or not str(scene.get("image_query", "")).strip():
+            raise RuntimeError(f"{index}. sahnede anlatÄ±m veya image_query eksik.")
+        scene.setdefault("video_query", scene["image_query"])
+        scene.setdefault("camera", "push-in")
+    word_count = _story_word_count(candidate)
+    if not 75 <= word_count <= 95:
+        raise RuntimeError(f"DÃ¼zeltilmiÅ senaryo {word_count} kelime; 75-95 kelime gerekiyor.")
+    # Never accept model-invented source URLs in a rewritten script.
+    candidate["sources"] = [{"title": source["title"], "url": source["url"]} for source in verified_sources]
+    return candidate
+
+
+def _verify_rewrite_candidate(candidate, fetched, gemini_json):
+    revised_claims = _extract_claims(candidate, gemini_json)
+    revised_assessments = _evaluate_claims(revised_claims, fetched, gemini_json)
+    revised_report = _claim_results(revised_claims, fetched, revised_assessments)
+    _score_sources(fetched, revised_assessments)
+    failed = [claim for claim in revised_report if not claim.get("passed")]
+    if failed:
+        raise RuntimeError(f"Yeniden yazÄ±lan senaryoda {len(failed)} doÄrulanmamÄ±Å iddia kaldÄ±.")
+    return revised_claims, revised_assessments, revised_report
+
+
 def research_and_verify(story, gemini_json, session=None, mailto="", europeana_key=""):
-    """Discover sources, retrieve evidence, map claims, score, and boundedly rewrite once."""
+    """Discover sources, retrieve evidence, map claims, then rewrite/rebuild with re-verification."""
     session = session or requests.Session()
     queries = _search_queries(story)
     print("AraÅtÄ±rma: kaynak keÅfi (OpenAlex, Crossref, Internet Archive)...")
@@ -682,7 +843,7 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
             break
         try:
             final_url, page_text = fetch_page_text(item["url"], session)
-            if not _page_is_relevant(page_text, story_terms):
+            if not _page_is_relevant(page_text, story_terms, item.get("title", "")):
                 print(f"Konu dÄ±ÅÄ± sayfa elendi: {item['title'][:90]}")
                 continue
             # Keep one page per independent publisher domain. A second URL
@@ -713,67 +874,82 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
 
     removed_claims = []
     rewrite_method = "not_needed"
+    rewrite_attempt_errors = []
 
     if any(not c["passed"] for c in claim_report):
-        print("Desteklenmeyen/Ã§eliÅkili iddialar iÃ§in senaryo dÃ¼zeltmesi deneniyor...")
-        rewrite_prompt = f"""Senaryoyu aÅaÄÄ±daki doÄrulama raporuna gÃ¶re dÃ¼zelt. YalnÄ±zca kaynak alÄ±ntÄ±larÄ±yla desteklenen olgularÄ± koru. passed=false olan iddialarÄ±, rapordaki kanÄ±tlarÄ±n desteklediÄi daha temkinli ifadeye Ã§evir veya tamamen Ã§Ä±kar. Yeni tarih, kiÅi, sayÄ±, alÄ±ntÄ± ya da olay ekleme. passed=true olan iddialarÄ± koru. 5-6 sahne ve toplam 75-95 TÃ¼rkÃ§e kelime hedefle. Kaynak listesini aÅaÄÄ±daki incelenmiÅ kaynaklarla sÄ±nÄ±rla. Her sahne narration,video_query,image_query,camera alanlarÄ±nÄ± iÃ§ersin. YalnÄ±zca JSON: title,description,scenes,sources.
-RAPOR:\n{json.dumps(claim_report, ensure_ascii=False)}
-Ä°NCELENMÄ°Å KAYNAKLAR:\n{json.dumps([{k:s.get(k) for k in ('title','url','score')} for s in fetched], ensure_ascii=False)}
-MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
-
+        print("Desteklenmeyen/Ã§eliÅkili iddialar iÃ§in kaynak metinlerine dayalÄ± senaryo dÃ¼zeltmesi deneniyor...")
         original_story = json.loads(json.dumps(story, ensure_ascii=False))
-        revised = None
-        rewrite_error = None
+        evidence_sources = [{
+            "id": source["id"],
+            "title": source["title"],
+            "url": source["url"],
+            "text": source["text"][:4200],
+        } for source in fetched]
+        rewrite_prompt = f"""Sen tarih araÅtÄ±rmasÄ± editÃ¶rÃ¼sÃ¼n. AÅaÄÄ±daki senaryoyu yalnÄ±zca verilen kaynak metinlerine dayanarak yeniden dÃ¼zenle.
+Her sahnedeki her tarihsel olgu, en az bir kaynak metninde aÃ§Ä±kÃ§a bulunmalÄ±. Kaynaklarda olmayan tarih, kiÅi, yer, sayÄ±, kÃ¶ken iddiasÄ±, alÄ±ntÄ± veya olay ekleme. KaynaklarÄ±n desteklemediÄi iddiayÄ± tamamen Ã§Ä±kar; daha temkinli yazmak iÃ§in bile kaynakta bulunmayan bilgi ekleme.
+Tam 5 veya 6 sahne Ã¼ret. Toplam anlatÄ±m 75-95 TÃ¼rkÃ§e kelime olmalÄ±. Her sahne kÄ±sa ve tek ana olguya odaklÄ± olsun. Her sahnede narration, video_query, image_query ve camera alanlarÄ± zorunlu. image_query ve video_query somut Ä°ngilizce gÃ¶rsel arama ifadeleri olsun. YalnÄ±zca JSON dÃ¶ndÃ¼r: title, description, scenes. Kaynak URL'si Ã¼retme.
+DOÄRULAMA RAPORU:
+{json.dumps(claim_report, ensure_ascii=False)}
+GERÃEK KAYNAK METÄ°NLERÄ°:
+{json.dumps(evidence_sources, ensure_ascii=False)}
+MEVCUT SENARYO:
+{json.dumps(original_story, ensure_ascii=False)}"""
+
+        accepted = False
         try:
             candidate = gemini_json(rewrite_prompt)
-            candidate_scenes = candidate.get("scenes") if isinstance(candidate, dict) else None
-            if isinstance(candidate_scenes, list) and MIN_SCENES <= len(candidate_scenes) <= MAX_SCENES:
-                valid = True
-                for scene in candidate_scenes:
-                    if not isinstance(scene, dict) or not scene.get("narration") or not scene.get("image_query"):
-                        valid = False
-                        break
-                    scene.setdefault("video_query", scene["image_query"])
-                    scene.setdefault("camera", "push-in")
-                if valid:
-                    revised = candidate
-                else:
-                    rewrite_error = "Gemini dÃ¼zeltmesinde zorunlu sahne alanlarÄ± eksik."
-            else:
-                rewrite_error = f"Gemini dÃ¼zeltmesinde {MIN_SCENES}-{MAX_SCENES} arasÄ± geÃ§erli scenes listesi yok."
+            candidate = _prepare_rewrite_candidate(candidate, fetched)
+            candidate["title"] = original_story.get("title", candidate.get("title", ""))
+            revised_claims, revised_assessments, revised_report = _verify_rewrite_candidate(candidate, fetched, gemini_json)
+            story = candidate
+            claims, assessments, claim_report = revised_claims, revised_assessments, revised_report
+            rewrite_method = "evidence_based_rewrite_and_reverified"
+            accepted = True
+            print("Kaynak metinlerine dayalÄ± senaryo dÃ¼zeltmesi doÄrulamadan geÃ§ti.")
         except Exception as exc:
-            rewrite_error = str(exc)
-            print(f"Gemini ile dÃ¼zeltme yapÄ±lamadÄ±: {exc}")
+            rewrite_attempt_errors.append(f"Kaynak temelli dÃ¼zeltme: {exc}")
+            print(f"Kaynak temelli senaryo dÃ¼zeltmesi kabul edilmedi: {exc}")
 
-        if revised is not None:
-            # Keep the second verification pass. If quota blocks it, revert to
-            # the original and use the deterministic removal fallback below.
+        # A second, bounded rebuild is attempted only if the first rewrite failed.
+        # It starts from evidence rather than trying to patch unsupported sentences.
+        if not accepted:
+            print("DoÄrulanmÄ±Å kaynaklardan yeni 5-6 sahnelik senaryo oluÅturma deneniyor...")
+            rebuild_prompt = f"""SÄ±fÄ±rdan kÄ±sa bir TÃ¼rkÃ§e tarih videosu senaryosu oluÅtur. YalnÄ±zca aÅaÄÄ±daki kaynak metinlerinde aÃ§Ä±kÃ§a yazan bilgileri kullan. Kaynaklarda olmayan hiÃ§bir tarih, kiÅi, yer, sayÄ±, olay, kÃ¶ken veya nedensellik iddiasÄ± ekleme. Kaynaklar 5-6 ayrÄ± sahne iÃ§in yeterli olgu saÄlamÄ±yorsa tahmin yÃ¼rÃ¼tme; mevcut kanÄ±tla sÄ±nÄ±rlÄ± kal ve desteklenmeyen iddia Ã¼retme.
+Tam 5 veya 6 sahne, toplam 75-95 TÃ¼rkÃ§e kelime. Her sahnede yalnÄ±zca bir ana olgu olsun ve her olgu kaynak metninde doÄrudan bulunabilsin. Her sahne narration, video_query, image_query, camera alanlarÄ±nÄ± iÃ§ersin. YalnÄ±zca JSON: title, description, scenes. Kaynak URL'si uydurma.
+KONU: {story.get('title', '')}
+Ä°LK SENARYODAKÄ° BAÅARISIZ Ä°DDÄ°ALAR:
+{json.dumps([c for c in claim_report if not c.get('passed')], ensure_ascii=False)}
+KAYNAK METÄ°NLERÄ°:
+{json.dumps(evidence_sources, ensure_ascii=False)}"""
             try:
-                revised_claims = _extract_claims(revised, gemini_json)
-                revised_assessments = _evaluate_claims(revised_claims, fetched, gemini_json)
-                revised_report = _claim_results(revised_claims, fetched, revised_assessments)
-                _score_sources(fetched, revised_assessments)
-                if any(not c["passed"] for c in revised_report):
-                    raise RuntimeError("Gemini dÃ¼zeltmesinden sonra da desteklenmeyen iddialar kaldÄ±.")
-                story = revised
-                claims = revised_claims
-                assessments = revised_assessments
-                claim_report = revised_report
-                rewrite_method = "gemini_rewrite_and_reverified"
+                candidate = gemini_json(rebuild_prompt)
+                candidate = _prepare_rewrite_candidate(candidate, fetched)
+                candidate["title"] = original_story.get("title", candidate.get("title", ""))
+                revised_claims, revised_assessments, revised_report = _verify_rewrite_candidate(candidate, fetched, gemini_json)
+                story = candidate
+                claims, assessments, claim_report = revised_claims, revised_assessments, revised_report
+                rewrite_method = "evidence_rebuild_and_reverified"
+                accepted = True
+                print("Kaynaklardan yeniden oluÅturulan senaryo doÄrulamadan geÃ§ti.")
             except Exception as exc:
-                rewrite_error = f"Gemini dÃ¼zeltmesi yeniden doÄrulanamadÄ±: {exc}"
-                print(rewrite_error)
-                revised = None
+                rewrite_attempt_errors.append(f"Kaynaklardan yeniden oluÅturma: {exc}")
+                print(f"Kaynaklardan yeniden oluÅturulan senaryo kabul edilmedi: {exc}")
 
-        if revised is None:
+        if not accepted:
             print("GÃ¼venli yerel dÃ¼zeltme: doÄrulanmamÄ±Å iddialarÄ± iÃ§eren cÃ¼mleler Ã§Ä±karÄ±lÄ±yor...")
             story, removed_claims = _local_remove_unsupported_claims(original_story, claim_report)
             rewrite_method = "local_removal_no_new_facts"
             for item in claim_report:
                 if not item.get("passed"):
                     item["removed_from_script"] = True
-            if rewrite_error:
-                print(f"Yerel dÃ¼zeltmeye geÃ§iÅ nedeni: {rewrite_error}")
+            if rewrite_attempt_errors:
+                print("DÃ¼zeltme denemeleri: " + " | ".join(rewrite_attempt_errors))
+
+    final_word_count = _story_word_count(story)
+    if not MIN_SCENES <= len(story.get("scenes", [])) <= MAX_SCENES:
+        raise RuntimeError(f"Son kontrolde sahne sayÄ±sÄ± {len(story.get('scenes', []))}; {MIN_SCENES}-{MAX_SCENES} gerekiyor.")
+    if not 75 <= final_word_count <= 95:
+        raise RuntimeError(f"Son kontrolde anlatÄ±m {final_word_count} kelime; 75-95 kelime gerekiyor. DoÄrulanmamÄ±Å iÃ§erik eklenmedi.")
 
     verified = [{
         "title": s["title"], "url": s["url"], "score": s["score"],
@@ -800,17 +976,20 @@ MEVCUT SENARYO:\n{json.dumps(story, ensure_ascii=False)}"""
             "claims_passed": passed_claims,
             "claims_not_passed": len(claim_report) - passed_claims,
             "scenes_final": len(story.get("scenes", [])),
+            "narration_word_count": final_word_count,
         },
-        "method": "Topic-specific multi-query discovery; Unicode-safe title and page relevance filtering; up to six readable pages from distinct registrable publisher domains; exact-quote-checked claim/source assessment; one bounded rewrite and re-verification",
+        "method": "Topic-specific multi-query discovery; food-topic plus historical-context filtering; OpenAlex rate-limit circuit-breaker; HTML/text-PDF extraction; up to six independent publisher domains; exact-quote-checked claim/source assessment; evidence-based rewrite/rebuild with full re-verification",
         "score_note": "0-100 heuristic: institutional reputation 25, direct claim support 30, primary-source signal 20, author/publication metadata 10, independent corroboration 15; counter-evidence is penalized. Not a scientific truth probability.",
         "threshold": "High-importance claims require two independent supporting domains; medium/low claims require one. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
         "claims": claim_report,
         "rewrite_method": rewrite_method,
+        "rewrite_attempt_errors": rewrite_attempt_errors,
         "removed_unsupported_claims": removed_claims,
         "sources": verified,
         "limitations": [
             "Google Scholar is not scraped. Search-engine results are not treated as evidence.",
-            "Only readable HTML pages are evaluated; PDF-only pages and paywalled full text may be excluded.",
+            "OpenAlex is skipped for the remainder of a run after HTTP 429; Crossref and other providers continue.",
+            "Readable HTML and text-based PDF pages are evaluated; scanned PDFs without selectable text and paywalled full text may be excluded.",
             "Exact quotation matching reduces unsupported evidence but does not replace expert review.",
         ],
     }
