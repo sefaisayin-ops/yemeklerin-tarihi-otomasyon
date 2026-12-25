@@ -1,0 +1,107 @@
+name: Yemeklerin Tarihi - 20 Video Toplu Üretim
+
+on:
+  workflow_dispatch:
+    inputs:
+      gemini_model:
+        description: "Gemini modeli (boş bırakılırsa varsayılan model)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yemeklerin-tarihi-toplu-video
+  cancel-in-progress: false
+
+jobs:
+  generate-videos:
+    name: 20 Video Üret ve ZIP Oluştur
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ inputs.gemini_model || 'gemini-flash-lite-latest' }}
+      GEMINI_FALLBACK_MODELS: ${{ secrets.GEMINI_FALLBACK_MODELS }}
+      PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      EUROPEANA_API_KEY: ${{ secrets.EUROPEANA_API_KEY }}
+      RESEARCH_EMAIL: ${{ vars.RESEARCH_EMAIL }}
+      TTS_VOICE: tr-TR-AhmetNeural
+      PYTHONUNBUFFERED: "1"
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python 3.11 kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: FFmpeg ve ses araçlarını kur
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            fonts-dejavu-core \
+            fontconfig \
+            espeak-ng
+          fc-cache -f
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Python paketlerini kur
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pypdf
+
+      - name: Python dosyalarını kontrol et
+        run: |
+          python -m py_compile main.py research.py batch_runner.py
+
+      - name: Araştırma önbelleğini geri yükle
+        uses: actions/cache@v4
+        with:
+          path: api_cache
+          key: yemek-tarihi-batch-cache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            yemek-tarihi-batch-cache-${{ runner.os }}-
+
+      - name: Gemini anahtarını kontrol et
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "GEMINI_API_KEY bulunamadı."
+            exit 1
+          fi
+          echo "Gemini API anahtarı bulundu."
+
+      - name: 20 videoyu üret ve ZIP oluştur
+        run: python -u batch_runner.py
+
+      - name: ZIP dosyasını kontrol et
+        if: always()
+        run: |
+          if [ -f yemeklerin-tarihi-20-video.zip ]; then
+            ls -lh yemeklerin-tarihi-20-video.zip
+            unzip -t yemeklerin-tarihi-20-video.zip
+            unzip -l yemeklerin-tarihi-20-video.zip
+          else
+            echo "ZIP dosyası oluşturulamadı."
+          fi
+
+      - name: Tek ZIP dosyasını indirilebilir yap
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yemeklerin-tarihi-20-video
+          path: yemeklerin-tarihi-20-video.zip
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
