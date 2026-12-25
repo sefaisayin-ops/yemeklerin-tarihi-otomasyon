@@ -17,7 +17,6 @@ from urllib.parse import urlparse
 
 import requests
 import edge_tts
-# Keep this file paired with research.py from the same release.
 from research import research_and_verify
 
 ROOT = Path(__file__).resolve().parent
@@ -28,12 +27,9 @@ for folder in (OUT, WORK, CACHE_DIR):
     folder.mkdir(parents=True, exist_ok=True)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest").strip()
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-# Kota hatasında aynı modele tekrar istek atılmaz; geçici 5xx/ağ hataları sınırlı denenir.
-GEMINI_RETRY_DELAYS = [2, 5]
-GEMINI_DEFAULT_FALLBACKS = ["gemini-flash-lite-latest"]
-_MODEL_CANDIDATES_CACHE = None
+GEMINI_RETRY_DELAYS = [3, 10, 25]
 VOICE = os.getenv("TTS_VOICE", "tr-TR-AhmetNeural")
 WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "YemeklerinTarihiVideoBot/2.0 (educational video project)"
@@ -88,18 +84,11 @@ def list_available_models():
 
 
 def get_model_candidates():
-    global _MODEL_CANDIDATES_CACHE
-    if _MODEL_CANDIDATES_CACHE is not None:
-        return list(_MODEL_CANDIDATES_CACHE)
-
     preferred = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip()
     extras = [x.strip() for x in os.getenv("GEMINI_FALLBACK_MODELS", "").split(",") if x.strip()]
-    # Lite modeli, kullanıcı secret tanımlamasa da son güvenli yedektir.
-    # API listesindeki modeller yalnızca generateContent destekliyorsa eklenir.
+    # API listesindeki modeller sadece yedek adaydır; generateContent yeteneği kontrol edilir.
     available = [m for m in list_available_models() if "flash" in m.lower()][:5]
-    candidates = ([preferred] if preferred else []) + extras + GEMINI_DEFAULT_FALLBACKS + available
-    _MODEL_CANDIDATES_CACHE = list(dict.fromkeys(x for x in candidates if x))
-    return list(_MODEL_CANDIDATES_CACHE)
+    return list(dict.fromkeys(([preferred] if preferred else []) + extras + available))
 
 
 def extract_json(value):
@@ -120,83 +109,43 @@ def extract_json(value):
     raise ValueError("Gemini geçerli JSON üretmedi.")
 
 
-def _is_quota_exhausted(response):
-    """Distinguish exhausted quota from a short-lived 429 rate limit."""
-    try:
-        data = response.json()
-        error = data.get("error", {}) if isinstance(data, dict) else {}
-        message = json.dumps(error, ensure_ascii=False).lower()
-    except Exception:
-        message = (getattr(response, "text", "") or "").lower()
-    markers = (
-        "quota exceeded", "free_tier_requests", "per-day", "per day",
-        "billing details", "resource_exhausted", "insufficient quota",
-    )
-    return any(marker in message for marker in markers)
-
-
 def gemini_json(prompt):
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY bulunamadı.")
     models = get_model_candidates()
     if not models:
         raise RuntimeError("Gemini API erişilebilir model döndürmedi.")
-
     errors = []
-    quota_blocked = []
     for mi, model in enumerate(models, 1):
         print(f"Gemini modeli deneniyor ({mi}/{len(models)}): {model}")
         url = f"{GEMINI_API_BASE}/models/{model}:generateContent"
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.55, "responseMimeType": "application/json"},
-        }
+        payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.55, "responseMimeType": "application/json"}}
         for attempt, delay in enumerate(GEMINI_RETRY_DELAYS, 1):
             try:
-                response = SESSION.post(
-                    url, params={"key": GEMINI_API_KEY}, json=payload, timeout=(20, 150)
-                )
+                response = SESSION.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=(20, 150))
                 if response.status_code in (401, 403):
-                    raise RuntimeError(
-                        f"Gemini kimlik/erişim hatası {response.status_code}: {response.text[:500]}"
-                    )
+                    raise RuntimeError(f"Gemini kimlik/erişim hatası {response.status_code}: {response.text[:500]}")
                 if response.status_code == 400:
                     raise RuntimeError(f"Gemini istek hatası 400: {response.text[:700]}")
                 if response.status_code == 404:
                     raise LookupError(f"Model bulunamadı veya kullanılamıyor: {model}")
-                if response.status_code == 429:
-                    if _is_quota_exhausted(response):
-                        quota_blocked.append(model)
-                        errors.append(f"{model}: kota dolu (429); aynı modele tekrar denenmedi.")
-                        print(f"Kota dolu; aynı modele tekrar istek gönderilmeyecek: {model}")
-                        break
-                    raise requests.exceptions.HTTPError(
-                        f"HTTP 429 (geçici hız sınırı): {response.text[:400]}"
-                    )
-                if response.status_code >= 500:
-                    raise requests.exceptions.HTTPError(
-                        f"HTTP {response.status_code}: {response.text[:400]}"
-                    )
-
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise requests.exceptions.HTTPError(f"HTTP {response.status_code}: {response.text[:400]}")
                 response.raise_for_status()
                 data = response.json()
                 candidates = data.get("candidates", [])
                 if not candidates:
-                    raise ValueError(
-                        "Gemini boş cevap döndürdü; safety/finishReason kontrol edilmeli."
-                    )
+                    raise ValueError("Gemini boş cevap döndürdü; safety/finishReason kontrol edilmeli.")
                 parts = candidates[0].get("content", {}).get("parts", [])
                 answer = "".join(p.get("text", "") for p in parts if p.get("text"))
                 result = extract_json(answer)
                 print(f"Gemini başarılı: {model}")
                 return result
-
             except LookupError as exc:
                 errors.append(f"{model}: {exc}")
                 print(exc)
                 break
-            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError,
-                    requests.exceptions.HTTPError) as exc:
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.HTTPError) as exc:
                 errors.append(f"{model}: {exc}")
                 print(f"Geçici hata {attempt}/{len(GEMINI_RETRY_DELAYS)}: {exc}")
                 if attempt < len(GEMINI_RETRY_DELAYS):
@@ -205,18 +154,9 @@ def gemini_json(prompt):
                 errors.append(f"{model}: {exc}")
                 print(f"Model yanıtı kullanılamadı: {exc}")
                 break
-
         if mi < len(models):
-            time.sleep(1)
-
-    quota_note = (
-        " Kota sınırı nedeniyle kullanılamayan modeller: " + ", ".join(quota_blocked)
-        if quota_blocked else ""
-    )
-    raise RuntimeError(
-        "Hiçbir Gemini modeli başarılı olmadı." + quota_note + "\n" +
-        "\n".join(errors[-12:])
-    )
+            time.sleep(2)
+    raise RuntimeError("Hiçbir Gemini modeli başarılı olmadı:\n" + "\n".join(errors[-12:]))
 
 
 def create_story():
@@ -224,32 +164,18 @@ def create_story():
 Yemek, malzeme, içecek veya mutfak tekniği tarihinden ilgi çekici ve doğrulanabilir bir konu seç.
 Kesin olmayan bilgiyi kesin yazma; uydurma tarih, kişi, alıntı veya URL üretme.
 Yalnızca JSON ver. Şema:
-{"title":"...","description":"...","research_queries":["English topic-specific historical research query 1","... up to 4 queries"],"scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
-Kurallar: TAM 6 sahne üret; toplam anlatım 75-95 Türkçe kelime olsun. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahnede tek görsel fikir ve ayrı, somut İngilizce arama terimleri kullan. Ayrıca research_queries alanında konuya özel TAM 4 İngilizce araştırma sorgusu üret: (1) köken ve erken tarih, (2) tarihî kayıtlar/birincil kaynaklar, (3) yayılma ve kültürel bağlam, (4) müze/üniversite/kütüphane arşivleri. Sorgular yalnızca seçilen yemeğe/konuya odaklansın; genel yemek tarihi sorguları yazma. Senaryo için modern pişirme/üretim tekniği makalelerini tarih kaynağı gibi kullanma; tarihsel köken, dönem, ticaret, kültür, arşiv veya tarihî kayıtlarla ilgili kaynakları önceliklendir. En fazla 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; yalnızca gerçekten bildiğin URL'leri ver, URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
-
-    last_error = ""
-    for attempt in range(1, 3):
-        attempt_prompt = prompt
-        if attempt > 1:
-            attempt_prompt += "\nÖNEMLİ DÜZELTME: Önceki yanıt sahne sayısı veya zorunlu alanlar bakımından geçersizdi. Bu kez mutlaka 6 ayrı sahne üret; sahneleri birleştirme veya eksik bırakma. Aynı JSON şemasına uy."
-        story = gemini_json(attempt_prompt)
-        scenes = story.get("scenes") if isinstance(story, dict) else None
-        valid = isinstance(scenes, list) and len(scenes) == 6
-        if valid:
-            for i, scene in enumerate(scenes, 1):
-                if not isinstance(scene, dict) or not str(scene.get("narration", "")).strip() or not str(scene.get("image_query", "")).strip():
-                    valid = False
-                    last_error = f"{i}. sahnede anlatım veya image_query eksik."
-                    break
-                scene.setdefault("video_query", scene["image_query"])
-                scene.setdefault("camera", "push-in")
-        else:
-            last_error = f"Gemini 6 sahne yerine {len(scenes) if isinstance(scenes, list) else 0} sahne üretti."
-        if valid:
-            return story
-        print(f"Senaryo biçimi geçersiz ({attempt}/2): {last_error}")
-
-    raise RuntimeError("İki denemede de 6 geçerli sahne üretilemedi: " + last_error)
+{"title":"...","description":"...","research_queries":["specific English query 1","specific English query 2","specific English query 3","specific English query 4"],"scenes":[{"narration":"...","video_query":"English search phrase","image_query":"English search phrase","camera":"push-in|pan-left|pan-right|pull-out"}],"sources":[{"title":"...","url":"https://..."}]}
+Kurallar: Tam 5 veya 6 sahne; toplam anlatım 75-95 Türkçe kelime. 5 sahnede sahne başına 15-18, 6 sahnede 13-15 kelime hedefle. İlk sahne merak uyandırsın, son sahne akılda kalıcı bitsin. Her sahne tek, kaynakla doğrulanabilir tarihsel olgu anlatsın. research_queries alanında köken/erken tarih, tarihsel kayıtlar, yayılma-kültür ve müze/üniversite/arşiv odaklı dört özgül İngilizce arama sorgusu üret. Sahne başına tek görsel fikir. Arama terimleri İngilizce ve somut olsun. En az 10 muhtemel kurumsal/akademik/müze/ansiklopedi kaynağı öner; URL uydurma. Kaynaklar yalnızca adaydır, ayrıca içerik doğrulamasından geçecektir. Görsel lisansı kaynaklardan ayrı kontrol edilir."""
+    story = gemini_json(prompt)
+    scenes = story.get("scenes") if isinstance(story, dict) else None
+    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
+        raise RuntimeError("Gemini 5-6 arası sahne üretmedi.")
+    for i, scene in enumerate(scenes, 1):
+        if not scene.get("narration") or not scene.get("image_query"):
+            raise RuntimeError(f"{i}. sahnede anlatım veya image_query eksik.")
+        scene.setdefault("video_query", scene["image_query"])
+        scene.setdefault("camera", "push-in")
+    return story
 
 
 # ---------------- Wikimedia license and media ----------------
@@ -640,20 +566,6 @@ def main():
         os.getenv("EUROPEANA_API_KEY", "").strip(),
     )
     (OUT / "research_report.json").write_text(json.dumps(research_report, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    # Research output is checked again before any media is downloaded or rendered.
-    scenes = story.get("scenes") if isinstance(story, dict) else None
-    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 6:
-        raise RuntimeError("Araştırma sonrasında 5-6 geçerli sahne kalmadı; video güvenli biçimde durduruldu.")
-    if not isinstance(sources, list) or not 2 <= len(sources) <= 6:
-        raise RuntimeError("Araştırma sonrasında 2-6 doğrulanmış kaynak bulunamadı; video durduruldu.")
-    for index, scene in enumerate(scenes, 1):
-        if not isinstance(scene, dict):
-            raise RuntimeError(f"Araştırma sonrası {index}. sahne geçerli değil.")
-        if not str(scene.get("narration", "")).strip() or not str(scene.get("image_query", "")).strip():
-            raise RuntimeError(f"Araştırma sonrası {index}. sahnede anlatım veya görsel arama terimi eksik.")
-        scene.setdefault("video_query", scene["image_query"])
-        scene.setdefault("camera", "push-in")
 
     scene_audios, scene_videos, credits, scene_texts, durations = [], [], [], [], []
     print("3/7 Ses ve sahne medyaları hazırlanıyor...")
