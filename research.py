@@ -249,6 +249,8 @@ _HISTORICAL_CONTEXT_TERMS = {
     "osmanlÄ±", "gelenek", "geleneksel", "kÃ¼ltÃ¼r", "kÃ¼ltÃ¼rel", "ticaret", "arÅiv",
     "kayÄ±t", "kayÄ±tlarÄ±", "el yazmasÄ±", "yÃ¼zyÄ±l", "yÃ¼zyÄ±lda", "arkeoloji", "arkeolojik",
     # Bozulmuş Türkçe kelimeleri ve eş anlamlıları düzelt.
+    }
+    
 _TOPIC_STOPWORDS = {
     _fix_mojibake(x) for x in _TOPIC_STOPWORDS
 }
