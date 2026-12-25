@@ -1162,12 +1162,26 @@ def _prepare_rewrite_candidate(candidate, verified_sources):
 
 def _verify_rewrite_candidate(candidate, fetched, gemini_json):
     revised_claims = _extract_claims(candidate, gemini_json)
-    revised_assessments = _evaluate_claims(revised_claims, fetched, gemini_json)
-    revised_report = _claim_results(revised_claims, fetched, revised_assessments)
+    revised_assessments = _evaluate_claims(
+        revised_claims, fetched, gemini_json
+    )
+    revised_report = _claim_results(
+        revised_claims, fetched, revised_assessments
+    )
+
     _score_sources(fetched, revised_assessments)
-    failed = [claim for claim in revised_report if not claim.get("passed")]
+
+    failed = [
+        claim for claim in revised_report
+        if not claim.get("passed")
+    ]
+
     if failed:
-        raise RuntimeError(f"Yeniden yazÄ±lan senaryoda {len(failed)} doÄrulanmamÄ±Å iddia kaldÄ±.")
+        raise RuntimeError(
+            f"Yeniden yazılan senaryoda {len(failed)} "
+            "doğrulanmamış iddia kaldı."
+        )
+
     return revised_claims, revised_assessments, revised_report
 
 
