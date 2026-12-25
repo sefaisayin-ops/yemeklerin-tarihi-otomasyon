@@ -866,7 +866,7 @@ def build_final_filter(overlays, srt_path):
         scaled = f"sticker{i}"
 
         chains.append(
-            f"[{i+1}:v]scale=148:148[{scaled}]"
+            f"[{i+1}:v]scale=222:222[{scaled}]"
         )
 
         chains.append(
