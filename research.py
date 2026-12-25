@@ -176,7 +176,7 @@ _TOPIC_STOPWORDS = {
     "yolculuk", "yolculuÄu", "serÃ¼ven", "serÃ¼veni", "keÅif", "keÅfi", "yÃ¼kseliÅ",
     "yÃ¼kseliÅi", "geÃ§miÅ", "geÃ§miÅi", "kÃ¶ken", "kÃ¶keni", "yayÄ±ldÄ±", "yayÄ±lÄ±ÅÄ±",
     # Generic clickbait/title words must never count as the food/topic anchor.
-    "gizli", "sÄ±r", "sÄ±rlarÄ±", "efsane", "efsaneleri", "unutulmuÅ", "kayÄ±p",
+    "gizli", "gizemli", "gizem", "doÄuÅu", "doÄuÅ", "sÄ±r", "sÄ±rlarÄ±", "efsane", "efsaneleri", "unutulmuÅ", "kayÄ±p",
     "bilinmeyen", "ÅaÅÄ±rtÄ±cÄ±", "inanÄ±lmaz", "lezzet", "lezzetin", "sofra",
     "sofranÄ±n", "sofralar", "yemek", "yemeÄin", "yemeÄi", "mutfak", "mutfaÄÄ±n",
     "secret", "hidden", "lost",
@@ -184,7 +184,11 @@ _TOPIC_STOPWORDS = {
 }
 _TOPIC_ALIASES = {
     "vanilya": {"vanilla"}, "vanilla": {"vanilya"},
-    "kahve": {"coffee"}, "coffee": {"kahve"},
+    "kahve": {"coffee", "coffeehouse", "coffeehouses", "coffea"},
+    "coffee": {"kahve", "coffeehouse", "coffeehouses", "coffea"},
+    "coffeehouse": {"kahve", "coffee", "coffeehouses"},
+    "coffeehouses": {"kahve", "coffee", "coffeehouse"},
+    "coffea": {"kahve", "coffee"},
     "Ã§ikolata": {"chocolate"}, "chocolate": {"Ã§ikolata"},
     "domates": {"tomato", "tomatoes"}, "tomato": {"domates"}, "tomatoes": {"domates"},
     "patates": {"potato", "potatoes"}, "potato": {"patates"}, "potatoes": {"patates"},
@@ -242,9 +246,12 @@ def _topic_base_token(token):
 
 
 def _topic_terms(story):
-    # The title is the primary topic anchor. Topic-specific research queries add
-    # English/foreign-language equivalents, but generic historical/geographic words
-    # are excluded so they cannot make unrelated sources look relevant.
+    """Return only the food/topic anchors from the title.
+
+    Research-query words such as geography, people, or historical themes must
+    never become topic anchors: doing so lets an unrelated page pass merely
+    because it mentions one incidental word from a generated search query.
+    """
     title = str(story.get("title", ""))
     terms = set()
     for word in _tokens(title):
@@ -252,25 +259,6 @@ def _topic_terms(story):
         if len(base) >= 4 and base not in _TOPIC_STOPWORDS:
             terms.add(base)
             terms.update(_TOPIC_ALIASES.get(base, ()))
-
-    query_stopwords = _TOPIC_STOPWORDS | _HISTORICAL_CONTEXT_TERMS | {
-        "mediterranean", "europe", "european", "italy", "italian", "turkey", "turkish",
-        "yemen", "yemeni", "arabia", "arabian", "china", "chinese", "india", "indian",
-        "france", "french", "greece", "greek", "egypt", "egyptian", "persia", "persian",
-        "spain", "spanish", "sicily", "sicilian", "rome", "roman", "ottoman",
-        "route", "routes", "spread", "cultural", "context", "primary", "source",
-        "sources", "museum", "museums", "university", "universities", "library",
-        "libraries", "period", "records", "archives",
-    }
-    supplied = story.get("research_queries", [])
-    if isinstance(supplied, str):
-        supplied = [supplied]
-    for query in supplied if isinstance(supplied, list) else []:
-        for word in _tokens(query):
-            base = _topic_base_token(word)
-            if len(base) >= 4 and base not in query_stopwords:
-                terms.add(base)
-                terms.update(_TOPIC_ALIASES.get(base, ()))
     return terms
 
 
@@ -300,8 +288,16 @@ def _has_historical_context(text):
 
 
 def _page_is_relevant(page_text, story_terms, candidate_title=""):
-    """Require both the food/topic anchor and a historical context signal."""
+    """Require topic-specific evidence and a historical signal.
+
+    If the candidate title itself does not identify the food, require at least
+    two topic mentions in the retrieved text to avoid incidental references.
+    """
     if not _matches_topic(page_text, story_terms):
+        return False
+    title_matches = _matches_topic(candidate_title, story_terms)
+    topic_mentions = sum(1 for token in _tokens(page_text) if token in story_terms)
+    if not title_matches and topic_mentions < 2:
         return False
     return _has_historical_context(page_text) or _has_historical_context(candidate_title)
 
@@ -782,6 +778,32 @@ def _story_word_count(story):
     return len(_tokens(narration))
 
 
+def _repair_candidate_length(candidate, evidence_sources, gemini_json):
+    """Repair length using only already-retrieved evidence; verification still follows."""
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("scenes"), list):
+        return candidate
+    scene_count = len(candidate["scenes"])
+    word_count = _story_word_count(candidate)
+    if not MIN_SCENES <= scene_count <= MAX_SCENES or 75 <= word_count <= 95:
+        return candidate
+
+    per_scene = "15-18" if scene_count == 5 else "13-15"
+    prompt = f"""AÅaÄÄ±daki kÄ±sa senaryoyu yalnÄ±zca verilen kaynak metinlerinde aÃ§Ä±kÃ§a bulunan olgularla 75-95 TÃ¼rkÃ§e kelimeye tamamla veya kÄ±salt.
+Sahne sayÄ±sÄ±nÄ± tam {scene_count} olarak koru. Her sahnenin narration alanÄ± yaklaÅÄ±k {per_scene} kelime olsun.
+UZATIRKEN: yeni tarih, kiÅi, yer, sayÄ±, kÃ¶ken, neden-sonuÃ§, alÄ±ntÄ± veya olay ekleme. YalnÄ±zca kaynakta aÃ§Ä±kÃ§a yazan ayrÄ±ntÄ±larÄ± kullan; aynÄ± doÄrulanmÄ±Å olguyu anlaÅÄ±lÄ±r biÃ§imde aÃ§abilirsin ama tekrarla doldurma.
+KISALTIRKEN: kaynakta desteklenmeyen veya gereksiz ifadeleri Ã§Ä±kar.
+Her sahnede narration, video_query, image_query ve camera alanlarÄ±nÄ± koru. GÃ¶rsel sorgularÄ±nÄ± deÄiÅtirmek zorunda deÄilsin.
+YalnÄ±zca JSON dÃ¶ndÃ¼r: title, description, scenes. Kaynak URL'si Ã¼retme.
+MEVCUT SENARYO ({word_count} kelime):
+{json.dumps(candidate, ensure_ascii=False)}
+GERÃEK KAYNAK METÄ°NLERÄ°:
+{json.dumps(evidence_sources, ensure_ascii=False)}"""
+    repaired = gemini_json(prompt)
+    repaired_count = _story_word_count(repaired) if isinstance(repaired, dict) else 0
+    print(f"Senaryo uzunluk dÃ¼zeltmesi: {word_count} -> {repaired_count} kelime.")
+    return repaired
+
+
 def _prepare_rewrite_candidate(candidate, verified_sources):
     if not isinstance(candidate, dict):
         raise RuntimeError("Gemini geÃ§erli bir senaryo nesnesi dÃ¶ndÃ¼rmedi.")
@@ -887,7 +909,7 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
         } for source in fetched]
         rewrite_prompt = f"""Sen tarih araÅtÄ±rmasÄ± editÃ¶rÃ¼sÃ¼n. AÅaÄÄ±daki senaryoyu yalnÄ±zca verilen kaynak metinlerine dayanarak yeniden dÃ¼zenle.
 Her sahnedeki her tarihsel olgu, en az bir kaynak metninde aÃ§Ä±kÃ§a bulunmalÄ±. Kaynaklarda olmayan tarih, kiÅi, yer, sayÄ±, kÃ¶ken iddiasÄ±, alÄ±ntÄ± veya olay ekleme. KaynaklarÄ±n desteklemediÄi iddiayÄ± tamamen Ã§Ä±kar; daha temkinli yazmak iÃ§in bile kaynakta bulunmayan bilgi ekleme.
-Tam 5 veya 6 sahne Ã¼ret. Toplam anlatÄ±m 75-95 TÃ¼rkÃ§e kelime olmalÄ±. Her sahne kÄ±sa ve tek ana olguya odaklÄ± olsun. Her sahnede narration, video_query, image_query ve camera alanlarÄ± zorunlu. image_query ve video_query somut Ä°ngilizce gÃ¶rsel arama ifadeleri olsun. YalnÄ±zca JSON dÃ¶ndÃ¼r: title, description, scenes. Kaynak URL'si Ã¼retme.
+Tam 5 veya 6 sahne Ã¼ret. Toplam anlatÄ±m 75-95 TÃ¼rkÃ§e kelime olmalÄ±. 5 sahnede her anlatÄ±m 15-18, 6 sahnede 13-15 kelime hedeflesin. Her sahne kÄ±sa ve tek ana olguya odaklÄ± olsun. Her sahnede narration, video_query, image_query ve camera alanlarÄ± zorunlu. image_query ve video_query somut Ä°ngilizce gÃ¶rsel arama ifadeleri olsun. YalnÄ±zca JSON dÃ¶ndÃ¼r: title, description, scenes. Kaynak URL'si Ã¼retme.
 DOÄRULAMA RAPORU:
 {json.dumps(claim_report, ensure_ascii=False)}
 GERÃEK KAYNAK METÄ°NLERÄ°:
@@ -898,6 +920,7 @@ MEVCUT SENARYO:
         accepted = False
         try:
             candidate = gemini_json(rewrite_prompt)
+            candidate = _repair_candidate_length(candidate, evidence_sources, gemini_json)
             candidate = _prepare_rewrite_candidate(candidate, fetched)
             candidate["title"] = original_story.get("title", candidate.get("title", ""))
             revised_claims, revised_assessments, revised_report = _verify_rewrite_candidate(candidate, fetched, gemini_json)
@@ -915,7 +938,7 @@ MEVCUT SENARYO:
         if not accepted:
             print("DoÄrulanmÄ±Å kaynaklardan yeni 5-6 sahnelik senaryo oluÅturma deneniyor...")
             rebuild_prompt = f"""SÄ±fÄ±rdan kÄ±sa bir TÃ¼rkÃ§e tarih videosu senaryosu oluÅtur. YalnÄ±zca aÅaÄÄ±daki kaynak metinlerinde aÃ§Ä±kÃ§a yazan bilgileri kullan. Kaynaklarda olmayan hiÃ§bir tarih, kiÅi, yer, sayÄ±, olay, kÃ¶ken veya nedensellik iddiasÄ± ekleme. Kaynaklar 5-6 ayrÄ± sahne iÃ§in yeterli olgu saÄlamÄ±yorsa tahmin yÃ¼rÃ¼tme; mevcut kanÄ±tla sÄ±nÄ±rlÄ± kal ve desteklenmeyen iddia Ã¼retme.
-Tam 5 veya 6 sahne, toplam 75-95 TÃ¼rkÃ§e kelime. Her sahnede yalnÄ±zca bir ana olgu olsun ve her olgu kaynak metninde doÄrudan bulunabilsin. Her sahne narration, video_query, image_query, camera alanlarÄ±nÄ± iÃ§ersin. YalnÄ±zca JSON: title, description, scenes. Kaynak URL'si uydurma.
+Tam 5 veya 6 sahne, toplam 75-95 TÃ¼rkÃ§e kelime. 5 sahnede sahne baÅÄ±na 15-18, 6 sahnede 13-15 kelime hedefle. Her sahnede yalnÄ±zca bir ana olgu olsun ve her olgu kaynak metninde doÄrudan bulunabilsin. Her sahne narration, video_query, image_query, camera alanlarÄ±nÄ± iÃ§ersin. YalnÄ±zca JSON: title, description, scenes. Kaynak URL'si uydurma.
 KONU: {story.get('title', '')}
 Ä°LK SENARYODAKÄ° BAÅARISIZ Ä°DDÄ°ALAR:
 {json.dumps([c for c in claim_report if not c.get('passed')], ensure_ascii=False)}
@@ -923,6 +946,7 @@ KAYNAK METÄ°NLERÄ°:
 {json.dumps(evidence_sources, ensure_ascii=False)}"""
             try:
                 candidate = gemini_json(rebuild_prompt)
+                candidate = _repair_candidate_length(candidate, evidence_sources, gemini_json)
                 candidate = _prepare_rewrite_candidate(candidate, fetched)
                 candidate["title"] = original_story.get("title", candidate.get("title", ""))
                 revised_claims, revised_assessments, revised_report = _verify_rewrite_candidate(candidate, fetched, gemini_json)
