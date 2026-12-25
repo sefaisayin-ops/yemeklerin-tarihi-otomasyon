@@ -263,7 +263,6 @@ _TOPIC_ALIASES = {
 _HISTORICAL_CONTEXT_TERMS = {
     _fix_mojibake(x) for x in _HISTORICAL_CONTEXT_TERMS
 }
-}
 
 
 def _topic_base_token(token):
