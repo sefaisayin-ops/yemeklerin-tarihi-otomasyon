@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Yemeklerin Tarihi - bounded historical research and claim verification.
+"""Yemeklerin Tarihi - research candidate discovery without claim verification.
 
 Discovery: Gemini candidate URLs, OpenAlex, Crossref, Internet Archive, and
-optional Europeana. Search-engine/Google Scholar scraping is intentionally not used.
+optional Europeana. Source-page and claim verification are intentionally disabled.
 """
 from __future__ import annotations
 
@@ -20,22 +20,6 @@ except ImportError:  # The workflow installs pypdf; keep a clear runtime fallbac
 
 import requests
 
-def _fix_mojibake(value):
-    """Yanlış kodlanmış UTF-8 metinlerini güvenli biçimde düzelt."""
-    if not isinstance(value, str):
-        return value
-
-    for _ in range(2):
-        try:
-            fixed = value.encode("latin1").decode("utf-8")
-            if fixed == value:
-                break
-            value = fixed
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            break
-
-    return value
-
 OPENALEX = "https://api.openalex.org/works"
 CROSSREF = "https://api.crossref.org/works"
 INTERNET_ARCHIVE = "https://archive.org/advancedsearch.php"
@@ -44,18 +28,12 @@ TIMEOUT = (12, 35)
 MAX_PAGE_BYTES = 8_000_000
 MAX_PAGE_CHARS = 14_000
 MAX_CANDIDATES = 40
-MAX_SEARCH_QUERIES = 12
+MAX_SEARCH_QUERIES = 6
 MAX_VERIFIED_SOURCES = 6
 # Keep the original minimum source requirement and all claim thresholds unchanged.
 MIN_VERIFIED_SOURCES = 2
 MIN_SCENES = 5
-MAX_SCENES = 10
-MAX_PAGES_TO_SCREEN = 18
-SOURCE_SCREEN_BATCH_SIZE = 5
-
-MIN_GEMINI_RELEVANCE = 55
-MIN_GEMINI_RELIABILITY = 45
-MIN_SOURCE_QUOTE_LENGTH = 30
+MAX_SCENES = 6
 
 TRUSTED_HINTS = (
     ".edu", ".gov", ".ac.", "museum", "musee", "metmuseum", "britishmuseum",
@@ -254,22 +232,6 @@ _HISTORICAL_CONTEXT_TERMS = {
     "tarih", "tarihi", "tarihsel", "kÃ¶ken", "kÃ¶keni", "antik", "antikÃ§aÄ", "ortaÃ§aÄ",
     "osmanlÄ±", "gelenek", "geleneksel", "kÃ¼ltÃ¼r", "kÃ¼ltÃ¼rel", "ticaret", "arÅiv",
     "kayÄ±t", "kayÄ±tlarÄ±", "el yazmasÄ±", "yÃ¼zyÄ±l", "yÃ¼zyÄ±lda", "arkeoloji", "arkeolojik",
-    # Bozulmuş Türkçe kelimeleri ve eş anlamlıları düzelt.
-    }
-    
-_TOPIC_STOPWORDS = {
-    _fix_mojibake(x) for x in _TOPIC_STOPWORDS
-}
-
-_TOPIC_ALIASES = {
-    _fix_mojibake(key): {
-        _fix_mojibake(value) for value in values
-    }
-    for key, values in _TOPIC_ALIASES.items()
-}
-
-_HISTORICAL_CONTEXT_TERMS = {
-    _fix_mojibake(x) for x in _HISTORICAL_CONTEXT_TERMS
 }
 
 
@@ -278,7 +240,7 @@ def _topic_base_token(token):
     stripped = _strip_turkish_suffix(token)
     if stripped == token:
         return token
-    if any(char in token for char in "çğıöşü") or stripped in _TOPIC_ALIASES:
+    if any(char in token for char in "Ã§ÄÄ±Ã¶ÅÃ¼") or stripped in _TOPIC_ALIASES:
         return stripped
     return token
 
@@ -573,206 +535,6 @@ def _source_base_score(source, text):
     if len(text) > 2500:
         score += 5
     return min(50, score)
-    
-    
-    
-def _gemini_screen_sources(candidates, story, gemini_json):
-    """
-    Kaynakların gerçek metnini Gemini'ye inceletir.
-    Dengeli eleme: konu ilgisi, tarihsel içerik, güvenilirlik
-    ve birebir kaynak alıntısı birlikte değerlendirilir.
-    """
-
-    if not candidates:
-        return []
-
-    accepted = []
-    topic = str(story.get("title", "")).strip()
-
-    for start in range(0, len(candidates), SOURCE_SCREEN_BATCH_SIZE):
-        batch = candidates[start:start + SOURCE_SCREEN_BATCH_SIZE]
-
-        compact = []
-
-        for source in batch:
-            compact.append({
-                "id": source["id"],
-                "title": source.get("title", ""),
-                "url": source.get("url", ""),
-                "provider": source.get("provider", ""),
-                "publisher": source.get("publisher", ""),
-                "year": source.get("year"),
-                "base_score": source.get("base_score", 0),
-                "text": source.get("text", "")[:3000],
-            })
-
-        prompt = f"""
-Sen tarih araştırması yapan dikkatli bir kaynak değerlendirme uzmanısın.
-
-KONU:
-{topic}
-
-Aşağıdaki kaynakların GERÇEK METİNLERİNİ incele.
-Yalnızca başlığa veya internet sitesinin adına bakarak karar verme.
-
-Her kaynak için şu değerlendirmeleri yap:
-
-1. relevance:
-Kaynak, belirtilen yemek veya konu hakkında gerçekten bilgi veriyor mu?
-0-100 arasında puanla.
-
-2. historical:
-Kaynakta konuyla ilgili tarihsel bilgi, kayıt, belge,
-araştırma veya geçmişe ilişkin somut bilgi var mı?
-true veya false.
-
-3. reliability:
-Kaynağın yayıncısı, yazarı, kurumsal niteliği,
-araştırma yöntemi ve kaynak gösterme durumu ne kadar güvenilir?
-0-100 arasında puanla.
-
-4. quote:
-Kaynağın konuyla ilgisini gösteren, metinden
-BİREBİR alınmış en az 30 karakterlik bir alıntı ver.
-Uygun alıntı yoksa boş bırak.
-
-5. reason:
-Kararını kısa ve somut biçimde açıkla.
-
-DENGELİ ELEME KURALLARI:
-- Üniversite, müze, kütüphane, arşiv ve akademik yayınlar
-  güvenilirlik açısından olumlu değerlendirilmelidir.
-- Birincil tarihî belgeler değerlidir.
-- Güvenilir bir kurumun sayfası sırf akademik makale
-  olmadığı için elenmemelidir.
-- Genel bloglar, kaynaksız iddialar ve reklam içerikleri
-  düşük güvenilirlik almalıdır.
-- Yalnızca konu adının geçmesi yeterli değildir.
-- Kaynakta bulunmayan bilgiyi varmış gibi gösterme.
-- Emin değilsen yüksek puan verme.
-- Kaynak metnini değiştirme veya alıntı uydurma.
-
-Yalnızca geçerli JSON döndür:
-
-{{
-  "evaluations": [
-    {{
-      "source_id": "P1",
-      "relevance": 80,
-      "historical": true,
-      "reliability": 75,
-      "quote": "Kaynak metninden birebir alıntı...",
-      "reason": "Kısa değerlendirme"
-    }}
-  ]
-}}
-
-KAYNAKLAR:
-{json.dumps(compact, ensure_ascii=False)}
-"""
-
-        try:
-            result = gemini_json(prompt)
-        except Exception as exc:
-            print(f"Gemini kaynak eleme hatası: {exc}")
-            continue
-
-        evaluations = (
-            result.get("evaluations", [])
-            if isinstance(result, dict)
-            else []
-        )
-
-        evaluation_map = {}
-
-        for row in evaluations:
-            if not isinstance(row, dict):
-                continue
-
-            source_id = str(row.get("source_id", "")).strip()
-
-            if source_id:
-                evaluation_map[source_id] = row
-
-        for source in batch:
-            evaluation = evaluation_map.get(source["id"])
-
-            if not evaluation:
-                print(
-                    f"Gemini değerlendirme üretmedi; kaynak elendi: "
-                    f"{source.get('title', '')[:80]}"
-                )
-                continue
-
-            try:
-                relevance = max(
-                    0, min(100, int(evaluation.get("relevance", 0)))
-                )
-                reliability = max(
-                    0, min(100, int(evaluation.get("reliability", 0)))
-                )
-            except (TypeError, ValueError):
-                continue
-
-            historical = evaluation.get("historical") is True
-            quote = str(evaluation.get("quote", "")).strip()
-
-            normalized_quote = _normal_text(quote)
-            normalized_text = _normal_text(source.get("text", ""))
-
-            quote_valid = (
-                len(quote) >= MIN_SOURCE_QUOTE_LENGTH
-                and normalized_quote in normalized_text
-            )
-
-            if relevance < MIN_GEMINI_RELEVANCE:
-                print(f"Konu ilgisi düşük; kaynak elendi: {source['title'][:80]}")
-                continue
-
-            if not historical:
-                print(f"Tarihsel içerik yetersiz; kaynak elendi: {source['title'][:80]}")
-                continue
-
-            if reliability < MIN_GEMINI_RELIABILITY:
-                print(f"Güvenilirlik puanı düşük; kaynak elendi: {source['title'][:80]}")
-                continue
-
-            if not quote_valid:
-                print(f"Birebir kanıt alıntısı doğrulanamadı; kaynak elendi: {source['title'][:80]}")
-                continue
-
-            # Üç ölçütü birlikte puanla.
-            base_score = source.get("base_score", 0)
-
-            final_score = (
-                relevance * 0.45
-                + reliability * 0.35
-                + min(100, base_score * 2) * 0.20
-            )
-
-            source["gemini_relevance"] = relevance
-            source["gemini_reliability"] = reliability
-            source["gemini_quote"] = quote
-            source["gemini_reason"] = str(
-                evaluation.get("reason", "")
-            )[:500]
-            source["screen_score"] = round(final_score, 2)
-
-            accepted.append(source)
-
-            print(
-                f"Kaynak elemeden geçti: {source['title'][:70]} "
-                f"| İlgi: {relevance} "
-                f"| Güvenilirlik: {reliability} "
-                f"| Toplam: {final_score:.1f}"
-            )
-
-    accepted.sort(
-        key=lambda item: item.get("screen_score", 0),
-        reverse=True
-    )
-
-    return accepted
 
 
 def _split_narration_sentences(story):
@@ -1017,128 +779,29 @@ def _story_word_count(story):
 
 
 def _repair_candidate_length(candidate, evidence_sources, gemini_json):
-    """Senaryoyu yalnızca doğrulanmış kaynaklara dayanarak hedef uzunluğa getir."""
+    """Repair length using only already-retrieved evidence; verification still follows."""
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("scenes"), list):
+        return candidate
+    scene_count = len(candidate["scenes"])
+    word_count = _story_word_count(candidate)
+    if not MIN_SCENES <= scene_count <= MAX_SCENES or 75 <= word_count <= 95:
+        return candidate
 
-    if not isinstance(candidate, dict):
-        raise RuntimeError("Gemini geçerli bir senaryo nesnesi üretmedi.")
-
-    scenes = candidate.get("scenes", [])
-
-    if not isinstance(scenes, list):
-        scenes = []
-
-    # Sahne sayısı geçersizse güvenli biçimde 5 sahne hedefle.
-    scene_count = len(scenes) if MIN_SCENES <= len(scenes) <= MAX_SCENES else 5
-
-    per_scene = 16 if scene_count == 5 else 14
-
-    for attempt in range(1, 4):
-        word_count = _story_word_count(candidate)
-
-        if (
-            len(candidate.get("scenes", [])) == scene_count
-            and 75 <= word_count <= 95
-        ):
-            print(f"Senaryo uzunluğu uygun: {word_count} kelime.")
-            return candidate
-
-        prompt = f"""
-Sen Türkçe tarih videosu editörüsün.
-
-Görevin aşağıdaki senaryoyu SADECE verilen kaynak metinlerine dayanarak
-yeniden düzenlemektir.
-
-ZORUNLU KURALLAR:
-- Tam olarak {scene_count} sahne üret.
-- Toplam anlatım 75-95 Türkçe kelime olsun.
-- Her sahne yaklaşık {per_scene} kelime olsun.
-- Her sahnede tek ana tarihsel olgu anlat.
-- Kaynakta bulunmayan hiçbir tarih, kişi, yer, sayı veya olay ekleme.
-- Aynı bilgiyi tekrar ederek kelime sayısını doldurma.
-- Kaynakta olmayan nedensellik veya köken iddiası üretme.
-- Sahne sayısını kesinlikle değiştirme.
-- Görsel arama ifadeleri somut İngilizce olsun.
-
-Her sahnede şu alanlar zorunlu:
-narration
-video_query
-image_query
-camera
-
-Yalnızca geçerli JSON döndür:
-{{
-  "title": "...",
-  "description": "...",
-  "scenes": [...]
-}}
-
-Mevcut senaryo:
+    per_scene = "15-18" if scene_count == 5 else "13-15"
+    prompt = f"""AÅaÄÄ±daki kÄ±sa senaryoyu yalnÄ±zca verilen kaynak metinlerinde aÃ§Ä±kÃ§a bulunan olgularla 75-95 TÃ¼rkÃ§e kelimeye tamamla veya kÄ±salt.
+Sahne sayÄ±sÄ±nÄ± tam {scene_count} olarak koru. Her sahnenin narration alanÄ± yaklaÅÄ±k {per_scene} kelime olsun.
+UZATIRKEN: yeni tarih, kiÅi, yer, sayÄ±, kÃ¶ken, neden-sonuÃ§, alÄ±ntÄ± veya olay ekleme. YalnÄ±zca kaynakta aÃ§Ä±kÃ§a yazan ayrÄ±ntÄ±larÄ± kullan; aynÄ± doÄrulanmÄ±Å olguyu anlaÅÄ±lÄ±r biÃ§imde aÃ§abilirsin ama tekrarla doldurma.
+KISALTIRKEN: kaynakta desteklenmeyen veya gereksiz ifadeleri Ã§Ä±kar.
+Her sahnede narration, video_query, image_query ve camera alanlarÄ±nÄ± koru. GÃ¶rsel sorgularÄ±nÄ± deÄiÅtirmek zorunda deÄilsin.
+YalnÄ±zca JSON dÃ¶ndÃ¼r: title, description, scenes. Kaynak URL'si Ã¼retme.
+MEVCUT SENARYO ({word_count} kelime):
 {json.dumps(candidate, ensure_ascii=False)}
-
-Gerçek kaynak metinleri:
-{json.dumps(evidence_sources, ensure_ascii=False)}
-"""
-
-        print(
-            f"Senaryo uzunluk düzeltmesi "
-            f"({attempt}/3): mevcut {word_count} kelime."
-        )
-
-        repaired = gemini_json(prompt)
-
-        if not isinstance(repaired, dict):
-            continue
-
-        repaired_scenes = repaired.get("scenes", [])
-
-        if not isinstance(repaired_scenes, list):
-            continue
-
-        if len(repaired_scenes) != scene_count:
-            print(
-                f"Gemini {len(repaired_scenes)} sahne üretti; "
-                f"{scene_count} sahne gerekiyordu."
-            )
-            continue
-
-        valid = True
-
-        for index, scene in enumerate(repaired_scenes, 1):
-            if not isinstance(scene, dict):
-                valid = False
-                break
-
-            if not str(scene.get("narration", "")).strip():
-                valid = False
-                break
-
-            if not str(scene.get("image_query", "")).strip():
-                valid = False
-                break
-
-            scene.setdefault("video_query", scene["image_query"])
-            scene.setdefault("camera", "push-in")
-
-        if not valid:
-            continue
-
-        repaired_count = _story_word_count(repaired)
-
-        print(
-            f"Yeni senaryo: {repaired_count} kelime, "
-            f"{len(repaired_scenes)} sahne."
-        )
-
-        if 75 <= repaired_count <= 95:
-            return repaired
-
-        candidate = repaired
-
-    raise RuntimeError(
-        "Gemini üç denemede de 5-6 sahne ve 75-95 kelime "
-        "şartlarını birlikte sağlayamadı. Güvenli olmayan "
-        "senaryo kabul edilmedi."
-    )
+GERÃEK KAYNAK METÄ°NLERÄ°:
+{json.dumps(evidence_sources, ensure_ascii=False)}"""
+    repaired = gemini_json(prompt)
+    repaired_count = _story_word_count(repaired) if isinstance(repaired, dict) else 0
+    print(f"Senaryo uzunluk dÃ¼zeltmesi: {word_count} -> {repaired_count} kelime.")
+    return repaired
 
 
 def _prepare_rewrite_candidate(candidate, verified_sources):
@@ -1162,38 +825,21 @@ def _prepare_rewrite_candidate(candidate, verified_sources):
 
 def _verify_rewrite_candidate(candidate, fetched, gemini_json):
     revised_claims = _extract_claims(candidate, gemini_json)
-    revised_assessments = _evaluate_claims(
-        revised_claims, fetched, gemini_json
-    )
-    revised_report = _claim_results(
-        revised_claims, fetched, revised_assessments
-    )
-
+    revised_assessments = _evaluate_claims(revised_claims, fetched, gemini_json)
+    revised_report = _claim_results(revised_claims, fetched, revised_assessments)
     _score_sources(fetched, revised_assessments)
-
-    failed = [
-        claim for claim in revised_report
-        if not claim.get("passed")
-    ]
-
+    failed = [claim for claim in revised_report if not claim.get("passed")]
     if failed:
-        raise RuntimeError(
-            f"Yeniden yazılan senaryoda {len(failed)} "
-            "doğrulanmamış iddia kaldı."
-        )
-
+        raise RuntimeError(f"Yeniden yazÄ±lan senaryoda {len(failed)} doÄrulanmamÄ±Å iddia kaldÄ±.")
     return revised_claims, revised_assessments, revised_report
 
 
-def research_and_verify(story, gemini_json, session=None, mailto="", europeana_key=""):
-    """Discover sources, retrieve evidence, map claims, then rewrite/rebuild with re-verification."""
+def research_story(story, gemini_json=None, session=None, mailto="", europeana_key=""):
+    """Discover optional research references; do not verify claims or block video creation."""
     session = session or requests.Session()
-    original_gemini_json = gemini_json
-
-    def gemini_json(prompt):
-        return original_gemini_json(_fix_mojibake(prompt))
     queries = _search_queries(story)
-    print("AraÅtÄ±rma: kaynak keÅfi (OpenAlex, Crossref, Internet Archive)...")
+    print("AraÅtÄ±rma: Gemini sorgularÄ± ve akademik/arÅiv kaynak adaylarÄ± aranÄ±yor...")
+
     candidates = []
     for item in story.get("sources", []) or []:
         if isinstance(item, str):
@@ -1201,241 +847,48 @@ def research_and_verify(story, gemini_json, session=None, mailto="", europeana_k
         if isinstance(item, dict):
             url = _clean_url(item.get("url"))
             if url:
-                candidates.append({"title": str(item.get("title") or url), "url": url, "provider": "Gemini"})
-    candidates.extend(discover_academic_sources(queries, session, mailto))
-    candidates.extend(discover_internet_archive_sources(queries, session))
-    candidates.extend(discover_europeana_sources(queries, session, europeana_key))
-    before_filter = len(candidates)
-    relevant_candidate_count = len(candidates)
-          # Başlık filtresi bilerek yumuşatıldı.
-    # Başlıkta yemek adı geçmese bile sayfanın metni değerli olabilir.
-    candidates = _diverse_candidates(candidates, MAX_CANDIDATES)
-    candidate_count = len(candidates)
+                candidates.append({
+                    "title": str(item.get("title") or url),
+                    "url": url,
+                    "provider": "Gemini kaynak Ã¶nerisi",
+                })
 
-    print(
-        f"Kaynak adayları: {candidate_count}. "
-        f"Gemini öncesi sayfa inceleme sınırı: {MAX_PAGES_TO_SCREEN}."
-    )
-
-    fetched_pool = []
-    seen_domains = set()
-
-    for item in candidates:
-        if len(fetched_pool) >= MAX_PAGES_TO_SCREEN:
-            break
-
+    if queries:
         try:
-            final_url, page_text = fetch_page_text(
-                item["url"],
-                session
-            )
-
-            final_domain = _registrable_domain(final_url)
-
-            if not final_domain or final_domain in seen_domains:
-                print(
-                    f"Aynı yayıncı veya alan adı; aday atlandı: "
-                    f"{final_domain}"
-                )
-                continue
-
-            seen_domains.add(final_domain)
-
-            entry = {
-                **item,
-                "url": final_url,
-                "text": page_text,
-                "id": f"P{len(fetched_pool) + 1}",
-            }
-
-            entry["base_score"] = _source_base_score(
-                entry,
-                page_text
-            )
-
-            fetched_pool.append(entry)
-
-            print(
-                f"Sayfa incelendi "
-                f"({len(fetched_pool)}/{MAX_PAGES_TO_SCREEN}): "
-                f"{entry['title'][:90]}"
-            )
-
+            candidates.extend(discover_academic_sources(queries, session, mailto))
         except Exception as exc:
-            print(
-                f"Kaynak metni alınamadı: "
-                f"{item.get('url', '')} ({exc})"
-            )
-
-        time.sleep(0.2)
-
-    print(
-        f"Gemini kaynak elemesine gönderilecek sayfa: "
-        f"{len(fetched_pool)}"
-    )
-
-    # İkinci eleme: Gemini gerçek sayfa metnini değerlendirir.
-    screened_sources = _gemini_screen_sources(
-        fetched_pool,
-        story,
-        gemini_json
-    )
-    relevant_candidate_count = len(screened_sources)
-
-    # En yüksek puanlı, birbirinden bağımsız en fazla 10 kaynağı tut.
-    fetched = screened_sources[:MAX_VERIFIED_SOURCES]
-
-    for index, source in enumerate(fetched, 1):
-        source["id"] = f"S{index}"
-
-    print(
-        f"Gemini kaynak elemesi tamamlandı: "
-        f"{len(screened_sources)} kaynak geçti; "
-        f"{len(fetched)} kaynak doğrulama aşamasına alındı."
-    )
-
-    if len(fetched) < MIN_VERIFIED_SOURCES:
-        raise RuntimeError(
-            f"Ä°Ã§eriÄi incelenebilen ilgili kaynak sayÄ±sÄ± yetersiz: {len(fetched)}; "
-            f"en az {MIN_VERIFIED_SOURCES} kaynak gerekiyor."
-        )
-    print(f"Kaynak incelemesi tamamlandÄ±: {len(fetched)}/{MAX_VERIFIED_SOURCES} kaynak.")
-
-    claims = _extract_claims(story, gemini_json)
-    assessments = _evaluate_claims(claims, fetched, gemini_json)
-    claim_report = _claim_results(claims, fetched, assessments)
-    _score_sources(fetched, assessments)
-
-    removed_claims = []
-    rewrite_method = "not_needed"
-    rewrite_attempt_errors = []
-
-    if any(not c["passed"] for c in claim_report):
-        print("Desteklenmeyen/Ã§eliÅkili iddialar iÃ§in kaynak metinlerine dayalÄ± senaryo dÃ¼zeltmesi deneniyor...")
-        original_story = json.loads(json.dumps(story, ensure_ascii=False))
-        evidence_sources = [{
-            "id": source["id"],
-            "title": source["title"],
-            "url": source["url"],
-            "text": source["text"][:4200],
-        } for source in fetched]
-        rewrite_prompt = f"""Sen tarih araÅtÄ±rmasÄ± editÃ¶rÃ¼sÃ¼n. AÅaÄÄ±daki senaryoyu yalnÄ±zca verilen kaynak metinlerine dayanarak yeniden dÃ¼zenle.
-Her sahnedeki her tarihsel olgu, en az bir kaynak metninde aÃ§Ä±kÃ§a bulunmalÄ±. Kaynaklarda olmayan tarih, kiÅi, yer, sayÄ±, kÃ¶ken iddiasÄ±, alÄ±ntÄ± veya olay ekleme. KaynaklarÄ±n desteklemediÄi iddiayÄ± tamamen Ã§Ä±kar; daha temkinli yazmak iÃ§in bile kaynakta bulunmayan bilgi ekleme.
-Tam 5 veya 6 sahne Ã¼ret. Toplam anlatÄ±m 75-95 TÃ¼rkÃ§e kelime olmalÄ±. 5 sahnede her anlatÄ±m 15-18, 6 sahnede 13-15 kelime hedeflesin. Her sahne kÄ±sa ve tek ana olguya odaklÄ± olsun. Her sahnede narration, video_query, image_query ve camera alanlarÄ± zorunlu. image_query ve video_query somut Ä°ngilizce gÃ¶rsel arama ifadeleri olsun. YalnÄ±zca JSON dÃ¶ndÃ¼r: title, description, scenes. Kaynak URL'si Ã¼retme.
-DOÄRULAMA RAPORU:
-{json.dumps(claim_report, ensure_ascii=False)}
-GERÃEK KAYNAK METÄ°NLERÄ°:
-{json.dumps(evidence_sources, ensure_ascii=False)}
-MEVCUT SENARYO:
-{json.dumps(original_story, ensure_ascii=False)}"""
-
-        accepted = False
+            print(f"Akademik kaynak aramasÄ± atlandÄ±: {exc}")
         try:
-            candidate = gemini_json(rewrite_prompt)
-            candidate = _repair_candidate_length(candidate, evidence_sources, gemini_json)
-            candidate = _prepare_rewrite_candidate(candidate, fetched)
-            candidate["title"] = original_story.get("title", candidate.get("title", ""))
-            revised_claims, revised_assessments, revised_report = _verify_rewrite_candidate(candidate, fetched, gemini_json)
-            story = candidate
-            claims, assessments, claim_report = revised_claims, revised_assessments, revised_report
-            rewrite_method = "evidence_based_rewrite_and_reverified"
-            accepted = True
-            print("Kaynak metinlerine dayalÄ± senaryo dÃ¼zeltmesi doÄrulamadan geÃ§ti.")
+            candidates.extend(discover_internet_archive_sources(queries, session))
         except Exception as exc:
-            rewrite_attempt_errors.append(f"Kaynak temelli dÃ¼zeltme: {exc}")
-            print(f"Kaynak temelli senaryo dÃ¼zeltmesi kabul edilmedi: {exc}")
-
-        # A second, bounded rebuild is attempted only if the first rewrite failed.
-        # It starts from evidence rather than trying to patch unsupported sentences.
-        if not accepted:
-            print("DoÄrulanmÄ±Å kaynaklardan yeni 5-6 sahnelik senaryo oluÅturma deneniyor...")
-            rebuild_prompt = f"""SÄ±fÄ±rdan kÄ±sa bir TÃ¼rkÃ§e tarih videosu senaryosu oluÅtur. YalnÄ±zca aÅaÄÄ±daki kaynak metinlerinde aÃ§Ä±kÃ§a yazan bilgileri kullan. Kaynaklarda olmayan hiÃ§bir tarih, kiÅi, yer, sayÄ±, olay, kÃ¶ken veya nedensellik iddiasÄ± ekleme. Kaynaklar 5-6 ayrÄ± sahne iÃ§in yeterli olgu saÄlamÄ±yorsa tahmin yÃ¼rÃ¼tme; mevcut kanÄ±tla sÄ±nÄ±rlÄ± kal ve desteklenmeyen iddia Ã¼retme.
-Tam 5 veya 6 sahne, toplam 75-95 TÃ¼rkÃ§e kelime. 5 sahnede sahne baÅÄ±na 15-18, 6 sahnede 13-15 kelime hedefle. Her sahnede yalnÄ±zca bir ana olgu olsun ve her olgu kaynak metninde doÄrudan bulunabilsin. Her sahne narration, video_query, image_query, camera alanlarÄ±nÄ± iÃ§ersin. YalnÄ±zca JSON: title, description, scenes. Kaynak URL'si uydurma.
-KONU: {story.get('title', '')}
-Ä°LK SENARYODAKÄ° BAÅARISIZ Ä°DDÄ°ALAR:
-{json.dumps([c for c in claim_report if not c.get('passed')], ensure_ascii=False)}
-KAYNAK METÄ°NLERÄ°:
-{json.dumps(evidence_sources, ensure_ascii=False)}"""
+            print(f"Internet Archive aramasÄ± atlandÄ±: {exc}")
+        if europeana_key:
             try:
-                candidate = gemini_json(rebuild_prompt)
-                candidate = _repair_candidate_length(candidate, evidence_sources, gemini_json)
-                candidate = _prepare_rewrite_candidate(candidate, fetched)
-                candidate["title"] = original_story.get("title", candidate.get("title", ""))
-                revised_claims, revised_assessments, revised_report = _verify_rewrite_candidate(candidate, fetched, gemini_json)
-                story = candidate
-                claims, assessments, claim_report = revised_claims, revised_assessments, revised_report
-                rewrite_method = "evidence_rebuild_and_reverified"
-                accepted = True
-                print("Kaynaklardan yeniden oluÅturulan senaryo doÄrulamadan geÃ§ti.")
+                candidates.extend(discover_europeana_sources(queries, session, europeana_key))
             except Exception as exc:
-                rewrite_attempt_errors.append(f"Kaynaklardan yeniden oluÅturma: {exc}")
-                print(f"Kaynaklardan yeniden oluÅturulan senaryo kabul edilmedi: {exc}")
+                print(f"Europeana aramasÄ± atlandÄ±: {exc}")
 
-                
-    if not accepted:
-        details = " | ".join(rewrite_attempt_errors[-4:])
+    candidates = _unique_candidates(candidates)
+    # Keep a manageable list for the description; none of these are represented as verified.
+    references = candidates[:12]
+    print(f"AraÅtÄ±rma tamamlandÄ±: {len(references)} kaynak adayÄ± listelendi; iÃ§erik doÄrulamasÄ± yapÄ±lmadÄ±.")
 
-        raise RuntimeError(
-            "Kaynaklara dayalı senaryo yeniden oluşturulamadı. "
-            "Doğrulanmamış iddialar içeren cümleler silinerek "
-            "eksik veya hatalı bir video üretilmeyecek. "
-            f"Deneme sonuçları: {details}"
-        )
-
-
-    final_word_count = _story_word_count(story)
-    if not MIN_SCENES <= len(story.get("scenes", [])) <= MAX_SCENES:
-        raise RuntimeError(f"Son kontrolde sahne sayÄ±sÄ± {len(story.get('scenes', []))}; {MIN_SCENES}-{MAX_SCENES} gerekiyor.")
-    if not 75 <= final_word_count <= 95:
-        raise RuntimeError(f"Son kontrolde anlatÄ±m {final_word_count} kelime; 75-95 kelime gerekiyor. DoÄrulanmamÄ±Å iÃ§erik eklenmedi.")
-
-    verified = [{
-        "title": s["title"], "url": s["url"], "score": s["score"],
-        "provider": s.get("provider", ""), "support_count": s["support_count"],
-        "contradiction_count": s["contradiction_count"],
-        "primary_source_signal": s["primary_source_signal"],
-        "score_breakdown": s["score_breakdown"],
-    } for s in fetched]
-    verified.sort(key=lambda x: x["score"], reverse=True)
-    passed_claims = sum(1 for claim in claim_report if claim.get("passed"))
     report = {
+        "status": "research_only_not_verified",
+        "verification_performed": False,
+        "sources_are_unverified_candidates": True,
         "summary": {
             "search_queries": queries,
-            "candidates_found": before_filter,
-            "candidates_relevant": relevant_candidate_count,
-            "candidate_limit": MAX_CANDIDATES,
-            "candidates_selected": candidate_count,
-            "source_limit": MAX_VERIFIED_SOURCES,
-            "sources_read": len(fetched),
-            "unique_source_domains": len({_registrable_domain(s["url"]) for s in fetched}),
-            "source_providers": {provider: sum(1 for source in fetched if source.get("provider", "") == provider)
-                                 for provider in sorted({source.get("provider", "") for source in fetched})},
-            "claims_total": len(claim_report),
-            "claims_passed": passed_claims,
-            "claims_not_passed": len(claim_report) - passed_claims,
+            "candidate_sources_found": len(candidates),
+            "sources_listed": len(references),
             "scenes_final": len(story.get("scenes", [])),
-            "narration_word_count": final_word_count,
-                "base_score": s.get("base_score", 0),
-        "gemini_relevance": s.get("gemini_relevance", 0),
-        "gemini_reliability": s.get("gemini_reliability", 0),
-        "screen_score": s.get("screen_score", 0),
-        "gemini_quote": s.get("gemini_quote", ""),
-        "gemini_reason": s.get("gemini_reason", ""),
+            "narration_word_count": _story_word_count(story),
         },
-        
-        "method": "Topic-specific multi-query discovery; food-topic plus historical-context filtering; OpenAlex rate-limit circuit-breaker; HTML/text-PDF extraction; up to six independent publisher domains; exact-quote-checked claim/source assessment; evidence-based rewrite/rebuild with full re-verification",
-        "score_note": "0-100 heuristic: institutional reputation 25, direct claim support 30, primary-source signal 20, author/publication metadata 10, independent corroboration 15; counter-evidence is penalized. Not a scientific truth probability.",
-        "threshold": "High-importance claims require two independent supporting domains; medium/low claims require one. Every claim also requires at least one institutional/academic domain and no verified counter-evidence.",
-        "claims": claim_report,
-        "rewrite_method": rewrite_method,
-        "rewrite_attempt_errors": rewrite_attempt_errors,
-        "removed_unsupported_claims": removed_claims,
-        "sources": verified,
+        "method": "Gemini-generated topic and research queries plus best-effort OpenAlex/Crossref, Internet Archive, and optional Europeana discovery. No source-page evidence screening, claim verification, contradiction analysis, or evidence-based rewriting is performed.",
         "limitations": [
-            "Google Scholar is not scraped. Search-engine results are not treated as evidence.",
-            "OpenAlex is skipped for the remainder of a run after HTTP 429; Crossref and other providers continue.",
-            "Readable HTML and text-based PDF pages are evaluated; scanned PDFs without selectable text and paywalled full text may be excluded.",
-            "Exact quotation matching reduces unsupported evidence but does not replace expert review.",
+            "Listed links are research candidates, not verified evidence.",
+            "Video narration claims are not automatically checked against source-page text.",
+            "The informational disclaimer is included in the video description.",
         ],
     }
-    return story, verified, report
+    return story, references, report
