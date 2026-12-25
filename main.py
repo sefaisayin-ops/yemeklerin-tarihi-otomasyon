@@ -679,39 +679,39 @@ def create_sticker_png(icon_name, output_path):
     """Create an original small transparent PNG icon. No text, no external assets."""
     from PIL import Image, ImageDraw, ImageFilter
 
-image = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    image = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
 
-# Yumuşak gölge
-shadow = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-sd = ImageDraw.Draw(shadow)
-sd.rounded_rectangle(
+    # Yumuşak gölge
+    shadow = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    sd.rounded_rectangle(
     (24, 31, 232, 229),
     radius=48,
     fill=(0, 0, 0, 105)
-)
-shadow = shadow.filter(ImageFilter.GaussianBlur(9))
-image.alpha_composite(shadow)
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(9))
+    image.alpha_composite(shadow)
 
-d = ImageDraw.Draw(image)
+    d = ImageDraw.Draw(image)
 
-# Beyaz sticker konturu
-d.rounded_rectangle(
+    # Beyaz sticker konturu
+    d.rounded_rectangle(
     (17, 20, 239, 225),
     radius=48,
     fill=(255, 255, 255, 255)
-)
+    )
 
-# Renkli tasarım zemini
-d.rounded_rectangle(
+    # Renkli tasarım zemini
+    d.rounded_rectangle(
     (29, 32, 227, 213),
     radius=39,
     fill=(255, 237, 202, 255)
-)
+    )
 
-# Dekoratif renk parçaları
-d.ellipse((35, 42, 91, 98), fill=(255, 205, 104, 255))
-d.ellipse((174, 148, 224, 198), fill=(255, 185, 175, 255))
-d.ellipse((177, 38, 202, 63), fill=(135, 195, 157, 255))
+    # Dekoratif renk parçaları
+    d.ellipse((35, 42, 91, 98), fill=(255, 205, 104, 255))
+    d.ellipse((174, 148, 224, 198), fill=(255, 185, 175, 255))
+    d.ellipse((177, 38, 202, 63), fill=(135, 195, 157, 255))
     name = str(icon_name or "generic").lower().strip()
     gold=(248,188,67,255); red=(220,70,60,255); green=(83,165,99,255)
     cream=(255,229,174,255); brown=(135,83,49,255); blue=(83,157,215,255)
