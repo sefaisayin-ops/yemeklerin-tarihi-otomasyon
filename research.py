@@ -968,7 +968,7 @@ def _verify_rewrite_candidate(candidate, fetched, gemini_json):
 def research_and_verify(story, gemini_json, session=None, mailto="", europeana_key=""):
     """Discover sources, retrieve evidence, map claims, then rewrite/rebuild with re-verification."""
     session = session or requests.Session()
-        original_gemini_json = gemini_json
+    original_gemini_json = gemini_json
 
     def gemini_json(prompt):
         return original_gemini_json(_fix_mojibake(prompt))
