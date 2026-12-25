@@ -1094,15 +1094,17 @@ KAYNAK METÄ°NLERÄ°:
                 rewrite_attempt_errors.append(f"Kaynaklardan yeniden oluÅturma: {exc}")
                 print(f"Kaynaklardan yeniden oluÅturulan senaryo kabul edilmedi: {exc}")
 
-                if not accepted:
-            details = " | ".join(rewrite_attempt_errors[-4:])
+                
+    if not accepted:
+        details = " | ".join(rewrite_attempt_errors[-4:])
 
-            raise RuntimeError(
-                "Kaynaklara dayalı senaryo yeniden oluşturulamadı. "
-                "Doğrulanmamış iddialar içeren cümleler silinerek "
-                "eksik veya hatalı bir video üretilmeyecek. "
-                f"Deneme sonuçları: {details}"
-            )
+        raise RuntimeError(
+            "Kaynaklara dayalı senaryo yeniden oluşturulamadı. "
+            "Doğrulanmamış iddialar içeren cümleler silinerek "
+            "eksik veya hatalı bir video üretilmeyecek. "
+            f"Deneme sonuçları: {details}"
+        )
+
 
     final_word_count = _story_word_count(story)
     if not MIN_SCENES <= len(story.get("scenes", [])) <= MAX_SCENES:
