@@ -932,6 +932,7 @@ def main():
     final_video = OUT / "video.mp4"
     print("6/7 Final video oluşturuluyor (şeffaf PNG simgeleri ve altyazı eşzamanlı)...")
     cmd = ["ffmpeg", "-y", "-i", str(silent_video), "-i", str(narration)]
+    
     for sticker in sticker_overlays:
     cmd += [
         "-loop", "1",
