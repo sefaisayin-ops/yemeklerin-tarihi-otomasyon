@@ -214,11 +214,48 @@ def commons_search(query, limit=20):
 
 
 def search_variants(query):
-    query = str(query or "").strip()
+    """Önce sahneye özgü, sonra daha geniş ama ilişkili Commons aramaları yap."""
+    query = re.sub(r"\s+", " ", str(query or "")).strip(" -_")
     if not query:
         return []
-    items = [query, f"{query} historical", f"{query} history", f"{query} traditional"]
-    items.append(f"{query} food")
+
+    items = [
+        query,
+        f"{query} historical",
+        f"{query} history",
+        f"{query} traditional",
+        f"{query} food",
+    ]
+
+    # Çok uzun Gemini sorgularını daha kısa, aranabilir ifadelere indir.
+    cleaned = re.sub(
+        r"\b(the|a|an|of|with|and|in|on|for|photo|photograph|picture|image|4k|高清)\b",
+        " ", query, flags=re.I
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if cleaned and cleaned.lower() != query.lower():
+        items.extend([cleaned, f"{cleaned} historical", f"{cleaned} illustration"])
+
+    # Örnek: 'historic manuscript illustration of traveler' gibi sorgularda
+    # ana nesne ve tarihsel bağlam ayrı ayrı aranır.
+    words = [w for w in re.findall(r"[a-zA-Z][a-zA-Z-]{2,}", cleaned or query)
+             if w.lower() not in {"historic", "historical", "illustration", "traditional", "ancient"}]
+    if words:
+        items.append(" ".join(words[-3:]))
+        items.append(words[-1])
+
+    lower = query.lower()
+    if any(term in lower for term in ("manuscript", "traveler", "traveller", "book", "scribe")):
+        items.extend([
+            "historical manuscript",
+            "old manuscript illustration",
+            "medieval manuscript illustration",
+            "antique book illustration",
+            "historical travel illustration",
+        ])
+    elif any(term in lower for term in ("food", "meal", "cooking", "kitchen", "recipe", "dish")):
+        items.extend(["historical food illustration", "traditional cooking", "historic kitchen", "antique food illustration"])
+
     return list(dict.fromkeys(x.strip() for x in items if x.strip()))
 
 
